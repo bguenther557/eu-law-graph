@@ -7,7 +7,7 @@ release_certification_sha256: sha256:afa8ac8da72d097297cbf2796bbc58ff0f5637e192e
 language: de
 scope: AKN4EU corpus-wide cross-document relations
 generated_at_utc: 2026-08-25T13:38:01Z
-corpus_fingerprint: sha256:053918d150a5b9271274a8263661b8a087cd045d4c8f1ce51cbf6af3962c8afc
+corpus_fingerprint: sha256:83415e7de92ddea4a888904b4a441ba2ab9b0990b0760ff419315505416f3907
 vocabulary_version: 0.2.0
 independent_qa_rounds: 2
 canonical_edge_count: 383
