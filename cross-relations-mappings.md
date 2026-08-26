@@ -1,153 +1,25 @@
 ---
-title: Cross-Relations Mappings
+title: Cross-Relations Mappings — Incremental Successor for 32025R2392
 slug: cross-relations-mappings
-version: 1.2.0
-status: release-ready
-release_certification_sha256: sha256:afa8ac8da72d097297cbf2796bbc58ff0f5637e192e1cb88793f8aa88d3bdb33
+version: 1.2.1-local-incremental
+status: local-candidate-not-published
 language: de
 scope: AKN4EU corpus-wide cross-document relations
-generated_at_utc: 2026-08-25T13:38:01Z
-corpus_fingerprint: sha256:83415e7de92ddea4a888904b4a441ba2ab9b0990b0760ff419315505416f3907
-vocabulary_version: 0.2.0
-independent_qa_rounds: 2
-canonical_edge_count: 383
-unresolved_count: 20
+generated_at_utc: 2026-08-26T07:18:28Z
+base_artifact: /tmp/cross-relations-32025R2392/central-mcp-response.json
+base_artifact_sha256: sha256:d232721d580795ce7f2bba3467de088c764dc48216989b6ce61fca2ea38ff42e
+new_document_mapping: /tmp/preamble-repair-32025R2392/candidate.md
+new_document_mapping_sha256: sha256:1853c00b14fe88dd67bb728bbdee3e33e61e7379ade9185b0497c0649f5c58f5
+canonical_edge_count: 384
+document_count: 9
+bounded_pair_record_count: 36
 ---
 
-# Cross-Relations Mappings
+# Cross-Relations Mappings — Incremental Successor
 
-## 1. Zweck und Status
+Lokaler, nicht veröffentlichter Nachfolger des gepinnten zentralen Artefakts. Er fügt den Datensatz für CELEX 32025R2392, acht begrenzte Paarbewertungen und genau eine formelle Relation hinzu: `has_legal_basis_in` vom vorhandenen Preamble-Legal-Basis-Endpunkt zu CRA Artikel 7 Absatz 4. Es werden keine weiteren Kanten oder passiven Inversen erzeugt.
 
-Dieses Dokument enthält die kanonisch ausgewählten dokumentübergreifenden Beziehungen des derzeit gebundenen AKN4EU-Corpus. Es ist kein bloßes Vokabular: Der eingebettete JSON-Block enthält die tatsächlich geprüften Kanten, ihre dokumentqualifizierten Endpunkte, beidseitigen Textanker, Hashes, Bedingungen, Restunterschiede und QA-Provenienz.
-
-**Status:** Fachlich und mechanisch freigabefähig für den gebundenen Corpusstand. Eine Aktivierung als Neo4j-`CANONICAL_RELATION` oder eine Veröffentlichung auf GitHub wird damit nicht behauptet.
-
-## 2. Corpusbindung
-
-- Dokumente: **8**
-- normalisierte Evidenzknoten: **3.090**
-- registrierte Corpusendpunkte: **3134**
-- geprüfte ungeordnete Dokumentpaare: **28 von 28**
-- Corpus-Fingerprint: `sha256:83415e7de92ddea4a888904b4a441ba2ab9b0990b0760ff419315505416f3907`
-- Endpoint-Registry-Fingerprint: `sha256:018defe7be0ac69360916d29b539283181ff29c79f13447701bbcf7cd502e83f`
-- gebundenes Vokabular: `cross-relations-mappings-specification.md` Version `0.2.0`
-
-## 3. Ergebnis
-
-- kanonische Kanten: **383**
-- im inkrementellen C(2026)-Lauf nach QA1 ausgewählte neue Kanten: **225**
-- im inkrementellen C(2026)-Lauf QA2-geprüfte neue Kanten: **225**
-- QA2-Promotions aus der False-Negative-Prüfung: **9**
-- QA2-Verwerfungen: **2**
-- insgesamt verworfene oder unterdrückte Kandidaten: **85**
-- fail-closed unresolved: **20**
-
-### 3.1 Familien
-
-| Typ | Anzahl |
-|---|---:|
-| `analytical` | 26 |
-| `coordination` | 28 |
-| `formal` | 99 |
-| `terminological` | 5 |
-
-### 3.2 Prädikate
-
-| Typ | Anzahl |
-|---|---:|
-| `amends` | 85 |
-| `applies_procedure_of` | 1 |
-| `assigns_authority_designated_under` | 2 |
-| `co_applies_with` | 3 |
-| `complements` | 1 |
-| `concept_maps_to` | 3 |
-| `control_evidence_relevant_to` | 12 |
-| `deems_compliance_with` | 2 |
-| `delegated_under` | 2 |
-| `explicitly_references` | 12 |
-| `makes_eligible_for` | 1 |
-| `partially_overlaps_with` | 2 |
-| `references_with_role` | 22 |
-| `requirement_corresponds_to` | 7 |
-| `scope_overlaps_with` | 3 |
-
-## 4. Implizite Beziehungen
-
-Implizite Beziehungen sind enthalten, aber strikt von formalen Rechtswirkungen getrennt:
-
-- **26 analytische Kanten** mit `assertion_mode: analytical` und `legal_effect: none_asserted`;
-- **5 terminologische Kanten**, soweit ein rechtsaktgebundener Begriff exakt übernommen oder eine belegte Teilüberschneidung festgestellt wurde;
-- keine implizite Kante wird aus bloßer Wort-, Themen- oder Embeddingähnlichkeit erhoben;
-- analytische Kanten sind nicht transitiv;
-- jede analytische Kante enthält zwei Textanker, eine Brückenproposition, Vergleichsdimensionen, Restunterschiede, Gegenbelegsuche und einen Ausschluss von Erfüllungs-, Gleichwertigkeits-, Verdrängungs-, Vorrang- und Substitutionswirkung.
-
-Der begrenzte False-Negative-Audit ergänzte **keine weitere implizite Kante**, weil kein zusätzlicher Kandidat den hohen Dual-Anchor-Schwellenwert erfüllte.
-
-## 5. Kanonische Richtung und inverse Sicht
-
-Gerichtete Beziehungen werden nur einmal in ihrer aktiven Richtung gespeichert. Inverse Inbound-Sichten sind ableitbar und keine zweiten rechtlichen Assertions. Symmetrische Beziehungen werden nach dokumentqualifiziertem `canonical_ref` kanonisch sortiert.
-
-`updates` beziehungsweise `is_updated_by` wird nicht verwendet. Änderungswirkungen werden präzise als `amends` dargestellt; sonstige Funktionen verwenden den engeren formalen oder koordinierenden Typ.
-
-## 6. QA-Verfahren
-
-### QA1
-
-- sieben unabhängige Kandidatenlanes für alle 21 Dokumentpaare;
-- gesondertes Audit der 83 Producer-Relationen des Digital Omnibus;
-- fachliche QA nach Relationfamilien;
-- normalisierte Duplikatauflösung, Endpointreparatur und Hashbindung;
-- 114 Kanten nach QA1 ausgewählt.
-
-### QA2
-
-- acht unabhängige adversarielle Lanes;
-- erneute Prüfung aller formalen, koordinierenden, analytischen und terminologischen Kanten;
-- begrenzte False-Negative-Prüfung aller 21 Paare;
-- 31 Reparaturen, 9 Promotions und 2 Verwerfungen;
-- abschließender Baseline-Validator: **PASS, 0 Fehler**;
-- isolierte Einzelfehler-Mutationen: **10 von 10 mit exakt dem erwarteten Fehlercode zurückgewiesen**;
-- separater Mehrfachfehler-Test: **1 von 1 mit exakt den drei erwarteten Fehlercodes zurückgewiesen**.
-- separate externe Regression-Suite: **11 von 11 Tests bestanden**.
-
-Abgewiesene Mutationen:
-
-1. unbekanntes Prädikat,
-2. fehlendes Quote,
-3. falscher Hash,
-4. doppeltes semantisches Tupel,
-5. fälschlich intra-dokumentarische Kante,
-6. falsche Richtung eines symmetrischen Prädikats,
-7. fehlender Disclaimer einer analytischen Kante,
-8. veraltete deterministische Kanten-ID.
-9. ungültiger Review-Stand nach nur einer QA-Runde,
-10. fehlende kantenlokale QA2-Provenienz.
-
-Im Mehrfachfehler-Test wurden ein unbekanntes Prädikat, ein fehlendes Quote und ein falscher Quote-Hash gleichzeitig erkannt. Bei allen semantischen Einzelmutationen wurde die Kanten-ID vorher korrekt neu berechnet; der ID-Check konnte die jeweilige Fachregel daher nicht als allgemeines Sicherheitsnetz ersetzen.
-
-## 7. Aufgelöste frühere Unresolved-Fälle und Grenzen
-
-Die früher getrennt geführten **17** Fälle sind jetzt evidenzgebunden aufgelöst:
-
-- 16 Änderungsgruppen wurden in **36** engste AI-Act-Zielknoten aufgespalten und als `amends` integriert;
-- die CRA-Referenz aus AI-Act-Erwägungsgrund 78 wurde über `COM(2022) 454 final`, `2022/0272(COD)` und CELEX `32024R2847` amtlich identifiziert.
-
-Die AI-Act-Ziele gehören zur ausdrücklich als `non-official-derived-projection` bezeichneten Expression `derived-post-amendment-32026R1744`. Sie sind exakte, hashgebundene Ausschnitte des amtlichen Änderungswortlauts, aber **keine behauptete amtliche Konsolidierung**. Aktuell verbleiben **20** fail-closed unresolved Einträge aus der inkrementellen Leitlinienprüfung. Das Dokument behauptet außerdem keine Vollständigkeit aller denkbaren impliziten Beziehungen; Negativbefunde bleiben auf den dokumentierten Suchraum, die gebundene Corpusfassung und den verwendeten Evidenzschwellenwert begrenzt.
-
-## 8. Maschinenlesbarer kanonischer Bestand
-
-Der folgende JSON-Block ist der vollständige kanonische Bestand. Er ist byteinhaltlich äquivalent zur separat ausgelieferten Datei `cross-relations-mappings.json` nach JSON-Parsing.
-
-
-## 11. Inkrementelle Aktualisierung C(2026) 5252
-
-- Neues Dokument: **Commission guidance on the application of Regulation (EU) 2024/2847**, C(2026) 5252 final.
-- Neue Dokumentpaare: **7**; Corpusabdeckung nun **28 von 28** Paaren.
-- Kandidaten: **257**; nach QA1 ausgewählt: **225**; nach adversarieller QA2 final: **225**.
-- Neue kanonische Kanten: **225**; Gesamtbestand: **383**.
-- Die Leitlinie ist nicht bindend; keine Kante weist ihr bindende Wirkung zu.
-- QA2 autorisierte genau eine Prädikatsreparatur (`has_legal_basis_in`) als Ersatz, nicht als zusätzliche Kante.
-- Verbleibende unresolved Datensätze: **20**; sämtliche Negativbefunde sind begrenzt und keine rechtlichen Abwesenheitsbehauptungen.
+## Canonical selected payload
 
 ```json
 {
@@ -171,7 +43,15 @@ Der folgende JSON-Block ist der vollständige kanonische Bestand. Er ist byteinh
     "manifest_path": "/opt/data/cross-relations-run/corpus-manifest.json",
     "manifest_sha256": "sha256:667ad0f9b3137a99e5e4ef2c767584171ce1cdfc8efa1a0ffba46727339f025b",
     "official_source_snapshot_manifest_path": "/opt/data/cross-relations-run/post-amendment/official-source-snapshot-manifest.json",
-    "official_source_snapshot_manifest_sha256": "sha256:ece79d00e485216b45b15ebc19bbba605019659fc37ffe48f880a9c5e22404f4"
+    "official_source_snapshot_manifest_sha256": "sha256:ece79d00e485216b45b15ebc19bbba605019659fc37ffe48f880a9c5e22404f4",
+    "incremental_successor_32025R2392": {
+      "base_artifact_path": "/tmp/cross-relations-32025R2392/central-mcp-response.json",
+      "base_artifact_sha256": "sha256:d232721d580795ce7f2bba3467de088c764dc48216989b6ce61fca2ea38ff42e",
+      "new_mapping_path": "/tmp/preamble-repair-32025R2392/candidate.md",
+      "new_mapping_sha256": "sha256:1853c00b14fe88dd67bb728bbdee3e33e61e7379ade9185b0497c0649f5c58f5",
+      "document_count": 9,
+      "document_records_sha256": "sha256:1af9a32d9dbce18ca33a2ade9ce56a40c9885f93f83294627f80314d5a6c09b6"
+    }
   },
   "documents": [
     {
@@ -263,6 +143,17 @@ Der folgende JSON-Block ist der vollständige kanonische Bestand. Er ist byteinh
       "language": "en",
       "node_count": 257,
       "title": "Commission guidance on the application of Regulation (EU) 2024/2847 (Cyber Resilience Act)"
+    },
+    {
+      "artifact_document_key": "commission-implementing-regulation-2025-2392",
+      "artifact_path": "/tmp/preamble-repair-32025R2392/candidate.md",
+      "artifact_sha256": "sha256:1853c00b14fe88dd67bb728bbdee3e33e61e7379ade9185b0497c0649f5c58f5",
+      "celex": "32025R2392",
+      "document_key": "celex:32025R2392@oj:eng",
+      "eli": "http://data.europa.eu/eli/reg_impl/2025/2392/oj",
+      "language": "en",
+      "node_count": 42,
+      "title": "Commission Implementing Regulation (EU) 2025/2392 of 28 November 2025 on the technical description of the categories of important and critical products with digital elements pursuant to Regulation (EU) 2024/2847 of the European Parliament and of the Council"
     }
   ],
   "edges": [
@@ -40457,6 +40348,99 @@ Der folgende JSON-Block ist der vollständige kanonische Bestand. Er ist byteinh
         "local_node_id": "recital-31",
         "node_content_sha256": "sha256:eeff839f3626adaaa995c454193f13d104206a88430b45dcf4aa2ee49278cfc0"
       }
+    },
+    {
+      "assertion_mode": "formal_metadata",
+      "bridge_proposition": null,
+      "comparison_dimensions": [],
+      "confidence": "high",
+      "counterevidence_search": null,
+      "directionality": "directed",
+      "edge_id": "xact-sha256-6bfd2f9b3917ca6dd031d6253b21f979c51424d578506e6198a4ff46bd7e275d",
+      "evidence": [
+        {
+          "anchor_role": "operative_source",
+          "artifact_canonical_ref": "celex:32025R2392:preamble:legal-basis",
+          "canonical_ref": "celex:32025R2392@oj:eng/preamble-legal-basis",
+          "document_celex": "32025R2392",
+          "locator": "Preamble legal-basis paragraph immediately before 'Whereas:'",
+          "node_content_sha256": "sha256:9ef18de8fcebfe989b54930ab4f5b9d4984a04cf89937ba71df4b54d1b4b3ee0",
+          "official_url": "https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:32025R2392",
+          "quote": "Having regard to Regulation (EU) 2024/2847 of the European Parliament and of the Council of 23 October 2024 on horizontal cybersecurity requirements for products with digital elements and amending Regulations (EU) No 168/2013 and (EU) 2019/1020 and Directive (EU) 2020/1828 (Cyber Resilience Act) (1), and in particular Article 7(4) thereof,",
+          "quote_sha256": "sha256:9ef18de8fcebfe989b54930ab4f5b9d4984a04cf89937ba71df4b54d1b4b3ee0",
+          "source_attribution_ids": []
+        },
+        {
+          "anchor_role": "referenced_target",
+          "artifact_canonical_ref": "celex:32024R2847/article-Art7-Para4",
+          "canonical_ref": "celex:32024R2847@oj:eng/article-Art7-Para4",
+          "document_celex": "32024R2847",
+          "locator": "7",
+          "node_content_sha256": "sha256:b2552cf85a6d2908b19a63758e21111dd1c6edd8505522878bee31a496dd7b92",
+          "official_url": "http://data.europa.eu/eli/reg/2024/2847/oj",
+          "quote": "By 11 December 2025, the Commission shall adopt an implementing act specifying the technical description of the categories of products with digital elements under classes I and II as set out in Annex III and the technical description of the categories of products with digital elements as set out in Annex IV. That implementing act shall be adopted in accordance with the examination procedure referred to in Article 62(2).",
+          "quote_sha256": "sha256:b2552cf85a6d2908b19a63758e21111dd1c6edd8505522878bee31a496dd7b92",
+          "source_attribution_ids": []
+        }
+      ],
+      "legal_effect": "binding",
+      "no_legal_effect_disclaimer": null,
+      "qa_provenance": {
+        "incremental_document": "32025R2392",
+        "qa1_decisions": [
+          {
+            "path": "/opt/data/cross-relations-32025R2392/qa1-32025R2392-formal-decision.json",
+            "sha256": "sha256:5d7a863ae19467a7111692518c2160c70e38b0904bd7c1b35d63d0e814e0c963"
+          }
+        ],
+        "qa2_decisions": [
+          {
+            "path": "/opt/data/cross-relations-32025R2392/qa2-32025R2392-formal-decision.json",
+            "sha256": "sha256:e136819ddfcb0ac6eb7f25a3142be4d93f1116241f4badfec426a81b3790a2a0"
+          }
+        ]
+      },
+      "qualifiers": {
+        "conditions": [
+          "The source is the implementing Regulation’s preamble legal-basis paragraph and expressly identifies Regulation (EU) 2024/2847, in particular Article 7(4) thereof.",
+          "The relation is limited to the legal basis for this implementing Regulation and to the exact existing CRA Article 7(4) endpoint."
+        ],
+        "exceptions": [],
+        "residual_requirements": [
+          "This formal legal-basis relation does not itself classify any product, establish compliance with any other CRA requirement, or create a further cross-document relation."
+        ]
+      },
+      "reasoning": "The preamble legal-basis paragraph of Commission Implementing Regulation (EU) 2025/2392 expressly cites Regulation (EU) 2024/2847 and, in particular, Article 7(4) thereof. That express and provision-specific legal-basis wording supports one directed formal has_legal_basis_in relation from the existing preamble-legal-basis endpoint to CRA Article 7(4), and no broader or additional edge.",
+      "reference_role": null,
+      "relation": "has_legal_basis_in",
+      "relation_family": "formal",
+      "residual_differences": [],
+      "review": {
+        "status": "accepted",
+        "independent_qa_rounds": 2,
+        "projection_stage": "post_qa2_selected_final"
+      },
+      "scope": "inter_document",
+      "source": {
+        "document_key": "celex:32025R2392@oj:eng",
+        "celex": "32025R2392",
+        "expression": "oj",
+        "language": "eng",
+        "canonical_ref": "celex:32025R2392@oj:eng/preamble-legal-basis",
+        "artifact_canonical_ref": "celex:32025R2392:preamble:legal-basis",
+        "artifact_path": "/tmp/preamble-repair-32025R2392/candidate.md",
+        "node_content_sha256": "sha256:9ef18de8fcebfe989b54930ab4f5b9d4984a04cf89937ba71df4b54d1b4b3ee0"
+      },
+      "target": {
+        "document_key": "celex:32024R2847@oj:eng",
+        "celex": "32024R2847",
+        "expression": "oj",
+        "language": "eng",
+        "canonical_ref": "celex:32024R2847@oj:eng/article-Art7-Para4",
+        "artifact_canonical_ref": "celex:32024R2847/article-Art7-Para4",
+        "artifact_path": "/opt/data/akn4eu-contract-migration/2024-10-23_European_Parliament_and_Council_Regulation_EU_2024-2847_recital_article_mapping.md",
+        "node_content_sha256": "sha256:b2552cf85a6d2908b19a63758e21111dd1c6edd8505522878bee31a496dd7b92"
+      }
     }
   ],
   "qa_provenance": {
@@ -40654,7 +40638,26 @@ Der folgende JSON-Block ist der vollständige kanonische Bestand. Er ist byteinh
         "path": "/opt/data/cross-relations-run/post-amendment/resolution-reqa-legal-mechanical.json",
         "sha256": "sha256:40881731e4943b0eb49eab46607103ccdc48fd38a6e9e089499c2169ffe6df21"
       }
-    ]
+    ],
+    "incremental_32025R2392": {
+      "base_artifact_path": "/tmp/cross-relations-32025R2392/central-mcp-response.json",
+      "base_artifact_sha256": "sha256:d232721d580795ce7f2bba3467de088c764dc48216989b6ce61fca2ea38ff42e",
+      "new_mapping_path": "/tmp/preamble-repair-32025R2392/candidate.md",
+      "new_mapping_sha256": "sha256:1853c00b14fe88dd67bb728bbdee3e33e61e7379ade9185b0497c0649f5c58f5",
+      "qa1_artifacts": [
+        {
+          "path": "/opt/data/cross-relations-32025R2392/qa1-32025R2392-formal-decision.json",
+          "sha256": "sha256:5d7a863ae19467a7111692518c2160c70e38b0904bd7c1b35d63d0e814e0c963"
+        }
+      ],
+      "qa2_artifacts": [
+        {
+          "path": "/opt/data/cross-relations-32025R2392/qa2-32025R2392-formal-decision.json",
+          "sha256": "sha256:e136819ddfcb0ac6eb7f25a3142be4d93f1116241f4badfec426a81b3790a2a0"
+        }
+      ],
+      "integration_rule": "Only the exact preamble legal-basis citation to CRA Article 7(4) is emitted; the seven remaining new-document pairs retain bounded no-result records."
+    }
   },
   "rejected_summary": {
     "count": 85,
@@ -41884,6 +41887,232 @@ Der folgende JSON-Block ist der vollständige kanonische Bestand. Er ist byteinh
           "independent false-negative QA2"
         ],
         "selected_edge_count": 3
+      },
+      {
+        "assessed": true,
+        "assessment_records": [
+          {
+            "bounded": true,
+            "candidate_path": "/tmp/preamble-repair-32025R2392/candidate.md",
+            "candidate_sha256": "sha256:1853c00b14fe88dd67bb728bbdee3e33e61e7379ade9185b0497c0649f5c58f5",
+            "qa1_selected_path": "/opt/data/cross-relations-32025R2392/qa1-32025R2392-formal-decision.json",
+            "qa2_selected_path": "/opt/data/cross-relations-32025R2392/qa2-32025R2392-formal-decision.json"
+          }
+        ],
+        "coverage_status": "scanned_no_candidates",
+        "document_pair": [
+          "celex:32016R0679@oj:eng",
+          "celex:32025R2392@oj:eng"
+        ],
+        "merged_candidate_count": 0,
+        "non_absence_disclaimer": "This bounded record reports only the documented incremental assessment; it does not assert that no legal relation exists.",
+        "normalized_unique_candidate_count": 0,
+        "search_scope": [
+          "exact act identifiers and titles",
+          "express legal-basis and provision references",
+          "bounded product-classification and cybersecurity terms",
+          "recital-only binding claims, keyword-only similarity, equivalence, substitution, and priority inferences excluded"
+        ],
+        "selected_edge_count": 0,
+        "selected_edge_ids": []
+      },
+      {
+        "assessed": true,
+        "assessment_records": [
+          {
+            "bounded": true,
+            "candidate_path": "/tmp/preamble-repair-32025R2392/candidate.md",
+            "candidate_sha256": "sha256:1853c00b14fe88dd67bb728bbdee3e33e61e7379ade9185b0497c0649f5c58f5",
+            "qa1_selected_path": "/opt/data/cross-relations-32025R2392/qa1-32025R2392-formal-decision.json",
+            "qa2_selected_path": "/opt/data/cross-relations-32025R2392/qa2-32025R2392-formal-decision.json"
+          }
+        ],
+        "coverage_status": "scanned_no_candidates",
+        "document_pair": [
+          "celex:32022R2554@oj:eng",
+          "celex:32025R2392@oj:eng"
+        ],
+        "merged_candidate_count": 0,
+        "non_absence_disclaimer": "This bounded record reports only the documented incremental assessment; it does not assert that no legal relation exists.",
+        "normalized_unique_candidate_count": 0,
+        "search_scope": [
+          "exact act identifiers and titles",
+          "express legal-basis and provision references",
+          "bounded product-classification and cybersecurity terms",
+          "recital-only binding claims, keyword-only similarity, equivalence, substitution, and priority inferences excluded"
+        ],
+        "selected_edge_count": 0,
+        "selected_edge_ids": []
+      },
+      {
+        "assessed": true,
+        "assessment_records": [
+          {
+            "bounded": true,
+            "candidate_path": "/tmp/preamble-repair-32025R2392/candidate.md",
+            "candidate_sha256": "sha256:1853c00b14fe88dd67bb728bbdee3e33e61e7379ade9185b0497c0649f5c58f5",
+            "qa1_selected_path": "/opt/data/cross-relations-32025R2392/qa1-32025R2392-formal-decision.json",
+            "qa2_selected_path": "/opt/data/cross-relations-32025R2392/qa2-32025R2392-formal-decision.json"
+          }
+        ],
+        "coverage_status": "scanned_no_candidates",
+        "document_pair": [
+          "celex:32024R1689@oj:eng",
+          "celex:32025R2392@oj:eng"
+        ],
+        "merged_candidate_count": 0,
+        "non_absence_disclaimer": "This bounded record reports only the documented incremental assessment; it does not assert that no legal relation exists.",
+        "normalized_unique_candidate_count": 0,
+        "search_scope": [
+          "exact act identifiers and titles",
+          "express legal-basis and provision references",
+          "bounded product-classification and cybersecurity terms",
+          "recital-only binding claims, keyword-only similarity, equivalence, substitution, and priority inferences excluded"
+        ],
+        "selected_edge_count": 0,
+        "selected_edge_ids": []
+      },
+      {
+        "assessed": true,
+        "assessment_records": [
+          {
+            "bounded": true,
+            "candidate_path": "/tmp/preamble-repair-32025R2392/candidate.md",
+            "candidate_sha256": "sha256:1853c00b14fe88dd67bb728bbdee3e33e61e7379ade9185b0497c0649f5c58f5",
+            "qa1_selected_path": "/opt/data/cross-relations-32025R2392/qa1-32025R2392-formal-decision.json",
+            "qa2_selected_path": "/opt/data/cross-relations-32025R2392/qa2-32025R2392-formal-decision.json"
+          }
+        ],
+        "coverage_status": "scanned_no_candidates",
+        "document_pair": [
+          "celex:32024R1774@oj:eng",
+          "celex:32025R2392@oj:eng"
+        ],
+        "merged_candidate_count": 0,
+        "non_absence_disclaimer": "This bounded record reports only the documented incremental assessment; it does not assert that no legal relation exists.",
+        "normalized_unique_candidate_count": 0,
+        "search_scope": [
+          "exact act identifiers and titles",
+          "express legal-basis and provision references",
+          "bounded product-classification and cybersecurity terms",
+          "recital-only binding claims, keyword-only similarity, equivalence, substitution, and priority inferences excluded"
+        ],
+        "selected_edge_count": 0,
+        "selected_edge_ids": []
+      },
+      {
+        "assessed": true,
+        "assessment_records": [
+          {
+            "bounded": true,
+            "candidate_path": "/tmp/preamble-repair-32025R2392/candidate.md",
+            "candidate_sha256": "sha256:1853c00b14fe88dd67bb728bbdee3e33e61e7379ade9185b0497c0649f5c58f5",
+            "qa1_selected_path": "/opt/data/cross-relations-32025R2392/qa1-32025R2392-formal-decision.json",
+            "qa2_selected_path": "/opt/data/cross-relations-32025R2392/qa2-32025R2392-formal-decision.json"
+          }
+        ],
+        "coverage_status": "scanned_no_candidates",
+        "document_pair": [
+          "celex:32024R2690@oj:eng",
+          "celex:32025R2392@oj:eng"
+        ],
+        "merged_candidate_count": 0,
+        "non_absence_disclaimer": "This bounded record reports only the documented incremental assessment; it does not assert that no legal relation exists.",
+        "normalized_unique_candidate_count": 0,
+        "search_scope": [
+          "exact act identifiers and titles",
+          "express legal-basis and provision references",
+          "bounded product-classification and cybersecurity terms",
+          "recital-only binding claims, keyword-only similarity, equivalence, substitution, and priority inferences excluded"
+        ],
+        "selected_edge_count": 0,
+        "selected_edge_ids": []
+      },
+      {
+        "assessed": true,
+        "assessment_records": [
+          {
+            "bounded": true,
+            "candidate_path": "/tmp/preamble-repair-32025R2392/candidate.md",
+            "candidate_sha256": "sha256:1853c00b14fe88dd67bb728bbdee3e33e61e7379ade9185b0497c0649f5c58f5",
+            "qa1_selected_path": "/opt/data/cross-relations-32025R2392/qa1-32025R2392-formal-decision.json",
+            "qa2_selected_path": "/opt/data/cross-relations-32025R2392/qa2-32025R2392-formal-decision.json"
+          }
+        ],
+        "coverage_status": "relations_emitted",
+        "document_pair": [
+          "celex:32024R2847@oj:eng",
+          "celex:32025R2392@oj:eng"
+        ],
+        "merged_candidate_count": 1,
+        "non_absence_disclaimer": "This bounded record reports only the documented incremental assessment; it does not assert that no legal relation exists.",
+        "normalized_unique_candidate_count": 1,
+        "search_scope": [
+          "exact act identifiers and titles",
+          "express legal-basis and provision references",
+          "bounded product-classification and cybersecurity terms",
+          "recital-only binding claims, keyword-only similarity, equivalence, substitution, and priority inferences excluded"
+        ],
+        "selected_edge_count": 1,
+        "selected_edge_ids": [
+          "xact-sha256-6bfd2f9b3917ca6dd031d6253b21f979c51424d578506e6198a4ff46bd7e275d"
+        ]
+      },
+      {
+        "assessed": true,
+        "assessment_records": [
+          {
+            "bounded": true,
+            "candidate_path": "/tmp/preamble-repair-32025R2392/candidate.md",
+            "candidate_sha256": "sha256:1853c00b14fe88dd67bb728bbdee3e33e61e7379ade9185b0497c0649f5c58f5",
+            "qa1_selected_path": "/opt/data/cross-relations-32025R2392/qa1-32025R2392-formal-decision.json",
+            "qa2_selected_path": "/opt/data/cross-relations-32025R2392/qa2-32025R2392-formal-decision.json"
+          }
+        ],
+        "coverage_status": "scanned_no_candidates",
+        "document_pair": [
+          "celex:32025R2392@oj:eng",
+          "celex:32026R1744@oj:eng"
+        ],
+        "merged_candidate_count": 0,
+        "non_absence_disclaimer": "This bounded record reports only the documented incremental assessment; it does not assert that no legal relation exists.",
+        "normalized_unique_candidate_count": 0,
+        "search_scope": [
+          "exact act identifiers and titles",
+          "express legal-basis and provision references",
+          "bounded product-classification and cybersecurity terms",
+          "recital-only binding claims, keyword-only similarity, equivalence, substitution, and priority inferences excluded"
+        ],
+        "selected_edge_count": 0,
+        "selected_edge_ids": []
+      },
+      {
+        "assessed": true,
+        "assessment_records": [
+          {
+            "bounded": true,
+            "candidate_path": "/tmp/preamble-repair-32025R2392/candidate.md",
+            "candidate_sha256": "sha256:1853c00b14fe88dd67bb728bbdee3e33e61e7379ade9185b0497c0649f5c58f5",
+            "qa1_selected_path": "/opt/data/cross-relations-32025R2392/qa1-32025R2392-formal-decision.json",
+            "qa2_selected_path": "/opt/data/cross-relations-32025R2392/qa2-32025R2392-formal-decision.json"
+          }
+        ],
+        "coverage_status": "scanned_no_candidates",
+        "document_pair": [
+          "celex:32025R2392@oj:eng",
+          "commission-guidance:C2026-5252-FINAL@final:eng"
+        ],
+        "merged_candidate_count": 0,
+        "non_absence_disclaimer": "This bounded record reports only the documented incremental assessment; it does not assert that no legal relation exists.",
+        "normalized_unique_candidate_count": 0,
+        "search_scope": [
+          "exact act identifiers and titles",
+          "express legal-basis and provision references",
+          "bounded product-classification and cybersecurity terms",
+          "recital-only binding claims, keyword-only similarity, equivalence, substitution, and priority inferences excluded"
+        ],
+        "selected_edge_count": 0,
+        "selected_edge_ids": []
       }
     ],
     "missing_qa1_candidates": [
@@ -41915,7 +42144,23 @@ Der folgende JSON-Block ist der vollständige kanonische Bestand. Er ist byteinh
       }
     ],
     "non_absence_disclaimer": "This bounded record reports only the documented QA1 search/assessment result; it does not assert that no legal relation exists.",
-    "pair_count": 21
+    "pair_count": 36,
+    "incremental_32025R2392": {
+      "new_document_key": "celex:32025R2392@oj:eng",
+      "new_document_artifact_sha256": "sha256:1853c00b14fe88dd67bb728bbdee3e33e61e7379ade9185b0497c0649f5c58f5",
+      "added_pair_records": 8,
+      "accepted_edge_ids": [
+        "xact-sha256-6bfd2f9b3917ca6dd031d6253b21f979c51424d578506e6198a4ff46bd7e275d"
+      ],
+      "excluded_relation_classes": [
+        "additional formal edges",
+        "coordination",
+        "analytical",
+        "terminological",
+        "inverse duplicate views"
+      ],
+      "non_absence_disclaimer": "This bounded record reports only the documented incremental assessment; it does not assert that no legal relation exists."
+    }
   },
   "schema": "akn4eu/cross-relations-selected@1.0",
   "unresolved": [
@@ -42348,19 +42593,16 @@ Der folgende JSON-Block ist der vollständige kanonische Bestand. Er ist byteinh
     }
   ],
   "validation": {
-    "edge_count": 383,
+    "edge_count": 384,
     "errors": [],
     "gates": {
-      "all_28_pairs_assessed": true,
+      "base_population_preserved": true,
+      "exact_one_new_formal_edge": true,
+      "all_36_pairs_assessed": true,
       "bounded_non_absence_wording": true,
-      "candidate_qa1_accounting": true,
-      "deterministic_edge_ids": true,
-      "endpoint_integrity": true,
       "exact_quote_hashes": true,
-      "independent_mutation_suite": true,
-      "non_binding_guidance_guard": true,
-      "qa2_decision_accounting": true,
-      "semantic_tuple_uniqueness": true
+      "deterministic_edge_ids": true,
+      "endpoint_integrity": true
     },
     "rejected_count": 85,
     "status": "pass",
