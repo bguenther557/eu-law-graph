@@ -12,7 +12,7 @@ status: reviewed
 ## AKN4EU 4.2 Compliance Summary
 
 - Native-full mapping; CELEX: `32025R2392`; ELI: <http://data.europa.eu/eli/reg_impl/2025/2392/oj>.
-- Verified source structure: 9 recitals, 5 article paragraphs, 26 annex points.
+- Verified source structure: 9 recitals, 5 article paragraphs, 26 annex points, 1 preamble legal-basis node.
 - The direct-PDF extraction has a known Recital-8 footnote-placement artifact; the curated Layer-2 text is retained for node text and the anomaly is recorded in metadata.
 
 ## Relation Counts
@@ -69,9 +69,15 @@ No content in this artifact was retrieved through LexAPI or Open Legal Data. The
       "verified_structure": {
         "recitals": 9,
         "article_paragraphs": 5,
-        "annex_points": 26
+        "annex_points": 26,
+        "preamble_legal_basis_nodes": 1
       },
-      "known_extraction_artifact": "Recital 8 linear extraction contains a page-footnote insertion; curated source text is retained and independently cross-checked during QA."
+      "known_extraction_artifact": "Recital 8 linear extraction contains a page-footnote insertion; curated source text is retained and independently cross-checked during QA.",
+      "preamble_legal_basis_provenance": {
+        "official_source_url": "https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:32025R2392",
+        "official_source_locator": "Preamble legal-basis paragraph immediately before 'Whereas:'",
+        "quote_sha256": "9ef18de8fcebfe989b54930ab4f5b9d4984a04cf89937ba71df4b54d1b4b3ee0"
+      }
     },
     "akn4eu_document_type_uri": "http://publications.europa.eu/resource/authority/resource-type/REG",
     "akn4eu_filename_leg": "32025R2392_EN",
@@ -1896,6 +1902,19 @@ No content in this artifact was retrieved through LexAPI or Open Legal Data. The
     "mapping_pre_qa_sha256": "54e7aea5c8306e5f960f1f5e8d6c266d6be7fabcc0da3545dbbc20cd3a900413",
     "qa_round_1_sha256": "bb317e67ce29fa39ad09b7510abdcbbb54e48687dea72800868361e8fe546d26",
     "qa_round_2_sha256": "adadee39749afab4ba08993eb1900d520422d57fe8e8355ce2fbd18439cf9425"
-  }
+  },
+  "preamble": [
+    {
+      "id": "preamble-legal-basis",
+      "type": "preamble_legal_basis",
+      "canonical_ref": "celex:32025R2392:preamble:legal-basis",
+      "text": "Having regard to Regulation (EU) 2024/2847 of the European Parliament and of the Council of 23 October 2024 on horizontal cybersecurity requirements for products with digital elements and amending Regulations (EU) No 168/2013 and (EU) 2019/1020 and Directive (EU) 2020/1828 (Cyber Resilience Act) (1), and in particular Article 7(4) thereof,",
+      "text_sha256": "9ef18de8fcebfe989b54930ab4f5b9d4984a04cf89937ba71df4b54d1b4b3ee0",
+      "official_source_url": "https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:32025R2392",
+      "official_source_locator": "Preamble legal-basis paragraph immediately before 'Whereas:'",
+      "outbound_relations": [],
+      "inbound_relations": []
+    }
+  ]
 }
 ```
