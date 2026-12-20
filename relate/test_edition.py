@@ -13,10 +13,10 @@ class Edition(unittest.TestCase):
         self.assertTrue(hasattr(publish, 'compact_source'), 'no physical reissue guard')
         pointer = Path(__file__).resolve().parents[1] / 'current.json'
         data = pointer.read_bytes()
-        if g.sha(data) == 'f91892645e6001d47b07a8a92805682b751ed6208bb00a52be1a08840cb21a58':
+        if g.sha(data) == 'a51b736212ac7f588cc25beedb79e111ea1adefd5ba65f63ea170b7b7c66b114':
             original = publish.compact_source(pointer)
             self.assertEqual(original['operation_id'], release.INITIAL)
-            self.assertEqual(original['release_id'], 490155068)
+            self.assertEqual(original['release_id'], 490279413)
         else:
             with self.assertRaises(ValueError):
                 publish.compact_source(pointer)
@@ -32,12 +32,12 @@ class Edition(unittest.TestCase):
     def test_exact_physical_scope(self):
         self.assertTrue(hasattr(publish, 'check_edition'), 'no identity gate')
         old = dict(operation_id='a' * 64, predecessor=None, document_key='baseline',
-                   logical_sha256='c' * 64, request_sha256='d' * 64, tag='akn-'+'a'*64,
-                   source_sha256='d' * 64, size=105570304, commit='e' * 40, sha256='8' * 64,
+                   logical_sha256='c' * 64, request_sha256='d' * 64, tag='akn-'+'a'*64+'-compact1',
+                   source_sha256='d' * 64, size=26001408, commit='e' * 40, sha256='8' * 64,
                    release_id=10, asset_id=11, reviews={'status':'pass'},
                    assets={'qa.json': {'sha256':'f'*64, 'size':12}})
         new = {k:v for k,v in old.items() if k not in ('release_id','asset_id','reviews')}
-        new.update(tag=old['tag']+'-compact1', size=26001408, sha256='1'*64, commit='b'*40)
+        new.update(tag='akn-'+'a'*64+'-compact2', size=26001408, sha256='1'*64, commit='b'*40)
         publish.check_edition(old, new, old['reviews'])
         for k, v in [('predecessor',old['logical_sha256']), ('operation_id','f'*64),
                      ('logical_sha256','e'*64), ('source_sha256','2'*64), ('tag',old['tag']),
