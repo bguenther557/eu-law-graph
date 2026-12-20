@@ -42,13 +42,56 @@ def api(path,method='GET',obj=None,asset=None):
     req=urllib.request.Request(link,data=data,headers=headers,method=method)
     with urllib.request.build_opener(NoRedirect()).open(req,timeout=240) as r:return json.load(r)
 
+# Physical edition only. The workflow input is NOT a legal operation ID.
+# SHA-256 of the domain separator followed by the exact original current.json.
+COMPACT_JOB = '852d229cdbc40328df0d65d5ec861ec88b444e583d8538b0e0c35c587d2a59dd'
+
+
+def compact_source(path):
+    need(path.is_file() and not path.is_symlink(), 'missing edition source')
+    data = path.read_bytes()
+    need(sha(b'akn4eu/compact-v1\n' + data) == COMPACT_JOB, 'stale edition source')
+    return json.loads(data)
+
+
+def check_edition(old, candidate, review):
+    # The reviewed operation, source, logical predecessor and legal QA stay intact.
+    skip = {'release_id', 'asset_id', 'reviews'}
+    variable = {'size', 'sha256', 'tag', 'commit', 'assets'}
+    need(set(candidate) == set(old) - skip and review == old['reviews'], 'edition fields')
+    need(all(candidate[k] == old[k] for k in set(candidate) - variable), 'edition drift')
+    need(candidate['tag'] == old['tag'] + '-compact1' and
+         candidate['assets']['qa.json'] == old['assets']['qa.json'] and
+         0 < candidate['size'] <= 27_000_000 < old['size'] and
+         candidate['sha256'] != old['sha256'], 'wrong edition')
+
+
+def fresh_head(commit):
+    need(api('/commits/main')['sha'] == commit, 'head drift: not publishing')
+
+
 def main():
-    check_env(os.environ);commit=os.environ['GITHUB_SHA'];op=os.environ['OP'];tag='akn-'+op;out=Path('delivery');p=json.loads((out/'candidate.json').read_bytes());review=json.loads((Path('requests')/op/'review.json').read_bytes());admit(p,review)
+    check_env(os.environ)
+    commit = os.environ['GITHUB_SHA']
+    job = os.environ['OP']
+    curr = Path('current.json')
+    compact = job == COMPACT_JOB
+    old = compact_source(curr) if compact else None
+    op = old['operation_id'] if compact else job
+    tag = 'akn-' + op + ('-compact1' if compact else '')
+    out = Path('delivery')
+    need({f.name for f in out.iterdir()} == set(ASSETS) | {'candidate.json'}, 'delivery scope')
+    p = json.loads((out/'candidate.json').read_bytes())
+    review = json.loads((Path('requests')/op/'review.json').read_bytes())
+    admit(p, review)
     need(p['commit']==commit and p['operation_id']==op and p['logical_sha256']==os.environ['EXPECTED'] and p['tag']==tag and p['repo']==REPO and p['name']=='akn4eu.rl' and p['engine']=='1.7.0' and p['schema']=='akn4eu/relate@1','wrong release')
-    curr=Path('current.json');previous=json.loads(curr.read_bytes())['logical_sha256'] if curr.is_file() else None
-    need(previous==p['predecessor'],'stale pointer');need(not (out/'manifest.json').exists(),'unexpected prebuilt manifest')
-    def fresh():need(api('/commits/main')['sha']==commit,'head drift: not publishing')
-    fresh();meta={}
+    if compact:
+        check_edition(old, p, review)
+    else:
+        previous = json.loads(curr.read_bytes())['logical_sha256'] if curr.is_file() else None
+        need(previous == p['predecessor'] and previous != p['logical_sha256'], 'stale pointer')
+    fresh_head(commit)
+    meta = {}
     for n in ASSETS:
         a=out/n;need(a.is_file() and not a.is_symlink() and a.stat().st_size>0,'unsafe input');meta[n]={'sha256':sha(a.read_bytes()),'size':a.stat().st_size}
     need(meta==p['assets'] and meta['akn4eu.rl']==dict(size=p['size'],sha256=p['sha256']) and p['qa_sha256']==meta['qa.json']['sha256'],'delivery drift')
@@ -59,10 +102,12 @@ def main():
     else:raise ValueError('release inventory truncated')
     need(len(matches)<2,'ambiguous existing release')
     body='AKN4EU '+op+'\n\nSee changes.md and qa.json. Only current.json identifies the active release.'
+    if compact:
+        body = 'Compact native edition of the same reviewed graph. No legal change.\n\n' + body
     if matches:
         rel=matches[0];need(rel['target_commitish']==commit,'conflicting draft or published tag')
     else:
-        rel=api('/releases','POST',dict(tag_name=tag,target_commitish=commit,name='AKN4EU · '+op[:12],body=body,draft=True,prerelease=False,make_latest='false',generate_release_notes=False))
+        rel=api('/releases','POST',dict(tag_name=tag,target_commitish=commit,name='AKN4EU · '+op[:12]+(' · compact 1' if compact else ''),body=body,draft=True,prerelease=False,make_latest='false',generate_release_notes=False))
     rid=int(rel['id']);path='/releases/'+str(rid);need(rel['tag_name']==tag,'wrong tag')
     actual=api(path)['assets'];missing=remaining(meta,[a for a in actual if a['name']!='manifest.json'])
     for n in missing:
@@ -72,7 +117,7 @@ def main():
     b=(fmt(p)+'\n').encode();(out/'manifest.json').write_bytes(b);meta['manifest.json']={'size':len(b),'sha256':sha(b)}
     for n in remaining(meta,actual):
         need(rel['draft'] and n=='manifest.json','draft incomplete');api(path+'/assets','POST',asset=out/n)
-    need(not remaining(meta,api(path)['assets']),'upload not verified');fresh()
+    need(not remaining(meta,api(path)['assets']),'upload not verified');fresh_head(commit)
     if rel['draft']:api(path,'PATCH',dict(draft=False,prerelease=False,make_latest='false'))
     live=api(path);need(not live['draft'] and live['tag_name']==tag and not remaining(meta,live['assets']),'publication readback failed')
     print('Release id',rid,'logical',p['logical_sha256'],'immutable',live.get('immutable'),'not activated')
