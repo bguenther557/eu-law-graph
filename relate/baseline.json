@@ -1,0 +1,138 @@
+{
+  "commit": "8088ea1a49ba457d2cd384ad3d7b93f1623d9e6a",
+  "repository": "bguenther557/AKN4EU",
+  "mappings": [
+    {
+      "source": "original/2016-05-04_EU_Parliament_Council_GDPR_Regulation_2016-679_recital_article_case_law_mapping.md",
+      "blob": "3f6cea566efed91ae5b0146e2b3e834a460a4618",
+      "source_sha256": "a315cf4dcdcdf1a906870eacf09030de88e750cfe089be8356cfe2504fd6c27e",
+      "source_size": 4966142,
+      "json": "json/2016-05-04_EU_Parliament_Council_GDPR_Regulation_2016-679_recital_article_case_law_mapping.json",
+      "json_sha256": "629b9d6cfa1b9eaf0108e738c3b95dc4839ca3f6e1145ddf059fdffb84750819",
+      "json_size": 4957182,
+      "start": 8956,
+      "end": 4966138
+    },
+    {
+      "source": "original/2022-12-14_EU_Parliament_Council_DORA_Regulation_2022-2554_recital_article_case_law_mapping.md",
+      "blob": "fe19adf935bad8445cbd387c52a1a0ae627b27da",
+      "source_sha256": "64a140b7dbdc6b2c0454d740236d18c757595abafc0e483739561283116175cc",
+      "source_size": 2757646,
+      "json": "json/2022-12-14_EU_Parliament_Council_DORA_Regulation_2022-2554_recital_article_case_law_mapping.json",
+      "json_sha256": "017f141cc612ef1ad45d37caea1a5bbb8692f95dad3f4c37d5ebabc7f8b081cd",
+      "json_size": 2753040,
+      "start": 4602,
+      "end": 2757642
+    },
+    {
+      "source": "original/2024-03-13_EU_Commission_DORA_Delegated_Regulation_2024-1774_recital_article_case_law_mapping.md",
+      "blob": "83b2307d17fc73a3b170b8048cce930ea3ec356a",
+      "source_sha256": "5e1eeda1c05e42ab8b6dd4d830ca9e8d8434e9d8cebebed9bf6fea2cae59c965",
+      "source_size": 993797,
+      "json": "json/2024-03-13_EU_Commission_DORA_Delegated_Regulation_2024-1774_recital_article_case_law_mapping.json",
+      "json_sha256": "b32f4642f37c711dbef002af867dd0cf740478ad909a2fce74ae03f5b75b7e37",
+      "json_size": 989015,
+      "start": 4778,
+      "end": 993793
+    },
+    {
+      "source": "original/2024-06-13_European_Parliament_and_Council_Regulation_EU_2024-1689_recital_article_mapping.md",
+      "blob": "06ea3ea2b5115e7d17641d57919fd2d5e3f45b15",
+      "source_sha256": "a5578ea5b9487bf320b7cea4da7ba133cf1b6ea3b82d0e596c9abcdcca042529",
+      "source_size": 2201328,
+      "json": "json/2024-06-13_European_Parliament_and_Council_Regulation_EU_2024-1689_recital_article_mapping.json",
+      "json_sha256": "08f9e212d984ca901fa6697157ab329ecf73096c9d7e8e9ad8f70f8f645dbd2e",
+      "json_size": 2198183,
+      "start": 3141,
+      "end": 2201324
+    },
+    {
+      "source": "original/2024-10-18_EU_Commission_NIS2_Implementing_Regulation_2024-2690_recital_article_annex_mapping.md",
+      "blob": "c5f20d94719de7a1c0835f2858deab61b3a70abd",
+      "source_sha256": "4ded075983f0f52be25a5722c91a483a81f03cd425c7215f6cbcdc81f829cda6",
+      "source_size": 532344,
+      "json": "json/2024-10-18_EU_Commission_NIS2_Implementing_Regulation_2024-2690_recital_article_annex_mapping.json",
+      "json_sha256": "e49e1b26d8f70999b8083e2d6dbf576221e53eef4b0c765f006756631ee78c10",
+      "json_size": 527400,
+      "start": 4940,
+      "end": 532340
+    },
+    {
+      "source": "original/2024-10-23_European_Parliament_and_Council_Regulation_EU_2024-2847_recital_article_mapping.md",
+      "blob": "fbdd931503d58ee107cef88fb07a9c12b7f3406c",
+      "source_sha256": "6c327d772389dfa99d93e8045f0c63868d762d31abff74c81e699081cd0b6ec0",
+      "source_size": 3646244,
+      "json": "json/2024-10-23_European_Parliament_and_Council_Regulation_EU_2024-2847_recital_article_mapping.json",
+      "json_sha256": "804e4c431a50bbe0dc73388c507de56cf4b68edb43a58a3a7ee7f959d876e4f6",
+      "json_size": 3644480,
+      "start": 1760,
+      "end": 3646240
+    },
+    {
+      "source": "original/2025-11-28_European_Commission_Implementing_Regulation_EU_2025-2392_recital_article_annex_mapping.md",
+      "blob": "90b7fa31dd0bff5634a352c2db9614ebdec39325",
+      "source_sha256": "1853c00b14fe88dd67bb728bbdee3e33e61e7379ade9185b0497c0649f5c58f5",
+      "source_size": 121451,
+      "json": "json/2025-11-28_European_Commission_Implementing_Regulation_EU_2025-2392_recital_article_annex_mapping.json",
+      "json_sha256": "3b85ad9d15d6e4a9d64322f0c2bf612a0bc6c9f565ad1ebfe98d14edbd2f76de",
+      "json_size": 119540,
+      "start": 1907,
+      "end": 121447
+    },
+    {
+      "source": "original/2025-11-28_European_Commission_Implementing_Regulation_EU_2025-2392_recital_article_mapping.md",
+      "blob": "57db24da2ee12b82b4002e31bc01650b95ec2235",
+      "source_sha256": "828571277d3870c721019b63cdd72cd1ba2c84c96cee6ef8264761fc9ae44dd2",
+      "source_size": 325714,
+      "json": "json/2025-11-28_European_Commission_Implementing_Regulation_EU_2025-2392_recital_article_mapping.json",
+      "json_sha256": "0c477c6c023570cbe783ccca41beefa738fcd7571863a3a0cfe3fabc1904403d",
+      "json_size": 321405,
+      "start": 4305,
+      "end": 325710
+    },
+    {
+      "source": "original/2026-07-08_European_Parliament_and_Council_Regulation_EU_2026-1744_recital_article_mapping.md",
+      "blob": "04e8e599352a4e3e299ea5a8f959602d984b72d9",
+      "source_sha256": "da91dc245eaf7fde642698abc97041f13ece2ce0a05ee20957c74d44be31f5ea",
+      "source_size": 1255132,
+      "json": "json/2026-07-08_European_Parliament_and_Council_Regulation_EU_2026-1744_recital_article_mapping.json",
+      "json_sha256": "cbfe77876f7e46ce98faf4ef3e04827606fdc5ed1d607edad52db83e27029e6e",
+      "json_size": 1251780,
+      "start": 3348,
+      "end": 1255128
+    },
+    {
+      "source": "original/2026-07-27_EU_Commission_C_2026_5252_final_CRA_guidance_mapping.md",
+      "blob": "f69044740a6156a48f64eb0c74e3497d1f8ab2a7",
+      "source_sha256": "bda9ccb6c5faf38359d625d8762d78fdace0e6da0feb679afd32cef76c76b22d",
+      "source_size": 3724081,
+      "json": "json/2026-07-27_EU_Commission_C_2026_5252_final_CRA_guidance_mapping.json",
+      "json_sha256": "0e78889f8f6bb3cdff0a41743ee77b52b608b27e92edd312691d15f817da7d54",
+      "json_size": 3721630,
+      "start": 2447,
+      "end": 3724077
+    },
+    {
+      "source": "original/2026-11-05_EU_Commission_C_2026_7702_final_AI_Act_Article_50_guidance_mapping.md",
+      "blob": "e427092d67eea6de6b82ac14912b433920c08401",
+      "source_sha256": "85ec130c98aba913aa5c9818b811b8ee4f6c2bfa0e9fee5255bf658ab993dedd",
+      "source_size": 5016101,
+      "json": "json/2026-11-05_EU_Commission_C_2026_7702_final_AI_Act_Article_50_guidance_mapping.json",
+      "json_sha256": "b998209838dfe9a67271aa239924500c26576a619aebf029f2cd1938728e5424",
+      "json_size": 4839121,
+      "start": 176976,
+      "end": 5016097
+    },
+    {
+      "source": "original/cross-relations-mappings.md",
+      "blob": "fda595865d195ef20523e5f4ff9f8024456144ee",
+      "source_sha256": "39818a92b5a2cb7d9ab2045a06d867ec87f6a11d2ddb0fd979b4d1386927516a",
+      "source_size": 7614785,
+      "json": "json/cross-relations-mappings.json",
+      "json_sha256": "ef93e31b16d70a841c3af57a490d11b2f2c985e6bcd238af3d920df21e9c9e9d",
+      "json_size": 7609277,
+      "start": 5504,
+      "end": 7614781
+    }
+  ]
+}

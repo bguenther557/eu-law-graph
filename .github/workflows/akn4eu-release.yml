@@ -1,0 +1,79 @@
+name: AKN4EU release
+run-name: AKN ${{ inputs.operation }} · ${{ inputs.phase }}
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Reviewed operation digest
+        type: string
+        required: true
+      expected:
+        description: Reviewed logical graph SHA-256
+        type: string
+        required: true
+      phase:
+        description: Check only, or prepare a release for separate verified activation
+        type: choice
+        options: [check, publish]
+        required: true
+        default: check
+permissions: {}
+concurrency:
+  group: akn4eu-publisher
+  cancel-in-progress: false
+env:
+  OP: ${{ inputs.operation }}
+  EXPECTED: ${{ inputs.expected }}
+  PYTHONHASHSEED: '0'
+  PYTHONNOUSERSITE: '1'
+jobs:
+  build:
+    if: github.repository == 'bguenther557/AKN4EU' && github.actor == 'bguenther557' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Install hash-locked engine and exercise release gates
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/engine"
+          source "$RUNNER_TEMP/engine/bin/activate"
+          python -m pip install --only-binary=:all: --require-hashes --no-deps -r relate/requirements.lock
+          python -m unittest discover -s relate -p 'test_*.py'
+          python relate/release.py build . delivery
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.phase == 'publish'
+        with:
+          name: reviewed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: delivery/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+  publish:
+    if: inputs.phase == 'publish' && github.repository == 'bguenther557/AKN4EU' && github.actor == 'bguenther557' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            relate
+            requests
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: reviewed-${{ github.run_id }}-${{ github.run_attempt }}
+          path: delivery
+      - name: Verify and publish a single bound release without moving current.json
+        env:
+          RELEASE_TOKEN: ${{ github.token }}
+        run: python3 -I relate/publish.py
