@@ -93,11 +93,12 @@ def assemble(G,out,op,previous,request_sha,commit,expected,*,edition=None):
                 lines+=['- `'+uid+'` '+p['status']+' · `'+p['kind']+'` from `'+p['src']+'` to `'+p['dst']+'`.','', '    '+p['reasoning'].replace('\n','\n    '),'']
     if edition is not None:
         lines = [
-            '# AKN4EU – compact native edition 1', '',
-            'Storage layout only. No change to legal content, assessments, evidence or review history.',
+            '# AKN4EU – compact native edition 2', '',
+            'Technical reissue: the pinned checkout and artifact actions now target Node.js 24.',
+            'Node.js is not a reader dependency. No change to legal content, assessments, evidence or review history.',
             'The existing legal operation and its predecessor are unchanged. Use the exact tag in current.json.',
-            'Original release: `' + edition['tag'] + '` (asset `' + str(edition['asset_id']) + '`).',
-            'Original file SHA-256: `' + edition['sha256'] + '`.',
+            'Prior release: `' + edition['tag'] + '` (asset `' + str(edition['asset_id']) + '`).',
+            'Prior file SHA-256: `' + edition['sha256'] + '`.',
             'Native file: ' + str(edition['size']) + ' → ' + str(db.stat().st_size) + ' bytes.',
             '', 'Original mapping change record follows.', '', '---', '',
         ] + lines
@@ -105,7 +106,7 @@ def assemble(G,out,op,previous,request_sha,commit,expected,*,edition=None):
     p=dict(schema=SCHEMA,repo=REPO,engine=ENGINE,tag='akn-'+op,operation_id=op,logical_sha256=fp,predecessor=previous,request_sha256=request_sha,commit=commit,name='akn4eu.rl',**inv['akn4eu.rl'],qa_sha256=inv['qa.json']['sha256'],assets=inv,document_key=details.get('document_key',''),source_sha256=details.get('source_sha256',''))
     if edition is not None:
         import publish
-        p['tag'] = edition['tag'] + '-compact1'
+        p['tag'] = 'akn-' + op + publish.EDITION_SUFFIX
         publish.check_edition(edition, p, edition['reviews'])
     (out/'candidate.json').write_text(enc(p)+'\n',encoding='utf-8');return p
 
