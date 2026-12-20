@@ -1,6 +1,6 @@
 # Read one AKN4EU release
 
-Use Python 3.12+ with `relate-db==1.7.0`. No server or credentials are required. The graph records mappings, not official legal determinations. Check the cited official sources before relying on them.
+Use Python 3.12+ with `relate-db==1.7.0`. No server, credentials, Relate CLI or build tools are required. A compact edition is a normal `.rl` file. Treat `tag`, `release_id`, `asset_id`, `size` and `sha256` as edition-specific even when the reviewed `operation_id` and `logical_sha256` do not change. The graph records mappings, not official legal determinations. Check the cited official sources before relying on them.
 
 Start with an authenticated `current.json` from a pinned repository revision. Independently verify the GitHub release, tag, build commit, asset metadata and QA report against that manifest. A hash can bind bytes to a trusted manifest; it cannot authenticate the manifest itself. Never substitute `latest`.
 
