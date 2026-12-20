@@ -43,6 +43,7 @@ jobs:
       actions: read
     outputs:
       candidate: ${{ steps.seal.outputs.candidate }}
+      archive: ${{ steps.upload.outputs.artifact-digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,6 +72,7 @@ jobs:
           sum=$(sha256sum delivery/candidate.json)
           printf 'candidate=%s\n' "${sum%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
         with:
           name: reviewed-${{ github.run_id }}-${{ github.run_attempt }}
           path: delivery/
@@ -94,8 +96,14 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: reviewed-${{ github.run_id }}-${{ github.run_attempt }}
-          path: delivery
+          path: incoming
           digest-mismatch: error
+          skip-decompress: true
+      - name: Verify the transfer and read only the four expected files
+        env:
+          ARCHIVE_SHA256: ${{ needs.build.outputs.archive }}
+          CANDIDATE_SHA256: ${{ needs.build.outputs.candidate }}
+        run: python3 -I relate/publish.py --receive
       - name: Check downloaded bytes and reviewed operation without write access
         env:
           CANDIDATE_SHA256: ${{ needs.build.outputs.candidate }}
@@ -118,8 +126,14 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: reviewed-${{ github.run_id }}-${{ github.run_attempt }}
-          path: delivery
+          path: incoming
           digest-mismatch: error
+          skip-decompress: true
+      - name: Verify the transfer and read only the four expected files
+        env:
+          ARCHIVE_SHA256: ${{ needs.build.outputs.archive }}
+          CANDIDATE_SHA256: ${{ needs.build.outputs.candidate }}
+        run: python3 -I relate/publish.py --receive
       - name: Verify and publish a single bound release without moving current.json
         env:
           CANDIDATE_SHA256: ${{ needs.build.outputs.candidate }}
