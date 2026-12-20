@@ -6,6 +6,8 @@ A research graph for navigating EU legislation, guidance and judgments. Use it t
 
 **Only [current.json](./current.json) at a pinned `main` commit selects the operative graph.** Download `akn4eu.rl` from the exact release it names. Never select by date, by filename alone or by the GitHub “latest” shortcut. Each release includes `manifest.json`, `qa.json` and `changes.md`. The release manifest identifies the graph asset, byte length, SHA-256, logical graph digest, build commit, predecessor and reviewed operation. The Git source archive alone does not include that binary.
 
+For read-only legal research, agents need only the native `.rl` file and a compatible reader after verifying the release. No archive extraction, Relate CLI or rebuild is required. A storage-only edition can have a new release tag, asset ID and file SHA-256 with the same legal operation ID and logical digest. Always use the tag and asset ID from the pinned manifest, not a tag guessed from the operation ID.
+
 The eleven instrument files and `cross-relations-mappings.md` at [the migration baseline](https://github.com/bguenther557/AKN4EU/tree/8088ea1a49ba457d2cd384ad3d7b93f1623d9e6a) are **historical, read-only reconstruction inputs**, not current mappings or publication targets. `requests/` contains sealed transaction inputs, not an alternative editable graph. Even a public release or a completed request is not an activation receipt. If the manifest or asset cannot be verified, stop: do not fall back to those files.
 
 ## Read locally
