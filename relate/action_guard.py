@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 FLOW = '.github/workflows/akn4eu-release.yml'
-WORKFLOW_SHA256 = 'f327865dfc008abf4d54d565057ebd6ad13572ec5da728661cbf58e3c4c5f8e0'
+WORKFLOW_SHA256 = 'b40b7cb17fe5c0af2141b047ca834224e06f5d4374358bd649a4d4bb4e71537b'
 # Require a fresh review before Node 24 EOL (2028-04-30). The controller also
 # checks each upstream action.yml and the complete runner logs on every run.
 RECHECK_BY = dt.date(2027, 10, 1)
