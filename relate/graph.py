@@ -1,6 +1,6 @@
 """AKN4EU Relate ledger. All input identifiers are data, never Cypher syntax."""
 from __future__ import annotations
-import collections, hashlib, json, math, os, re, shutil, sys, tempfile
+import collections, hashlib, json, math, os, re, sys, tempfile
 from pathlib import Path
 from importlib.metadata import version
 import relate
@@ -96,13 +96,16 @@ LABELS='SourceArtifact Occurrence LegalAct LegalExpression LegalUnit JudicialDec
 TYPES='HAS_FIELD SOURCE TARGET CANONICAL_RELATION PART_OF EXPRESSION UNIT ORIGIN ANCHOR REASON REVIEW MANIFESTATION PARTNER DECISION ATTRIBUTION PROJECTS REFERS_TO DERIVED_FROM ANALYSIS ANCHORS_IN'.split()
 
 def store(g,path):
-    require(version('relate-db')==ENGINE and not path.exists() and path.suffix=='.rl','engine or target')
+    require(version('relate-db') == ENGINE and not path.exists()
+            and not path.is_symlink()
+            and (path.suffix == '.rl' or path.name == 'work-store'),
+            'engine or target')
     by=collections.defaultdict(list);rels=collections.defaultdict(list)
     for label,row in g.nodes.values():
         require(label in LABELS,'label');by[label].append(row)
     for s,k,t,p in g.edges:
         require(k in TYPES and s in g.nodes and t in g.nodes,'dangling '+str((s,k,t))[:300]);rels[k].append(dict(s=s,t=t,p=p))
-    c=relate.connect(str(path))
+    c = relate.connect(str(path), create='must_not_exist')
     def send(q,rows):
         for start in range(0,len(rows),500):c.execute('UNWIND $rows AS row '+q,{'rows':rows[start:start+500]})
     try:
@@ -160,10 +163,34 @@ def recover(path):
         docs.append(d)
     require(m and not data,'unclaimed occurrences');return m,docs
 
-def save(g,path):
-    path=Path(path);require(not path.exists() and not path.is_symlink(),'refuse overwrite')
+CLI_SHA256 = '9568b11f59f7755b77d0d4cb631d221cddedec65c47a3e3d287fa5d2dd5ca1e1'
+
+def save(g, path):
+    import subprocess
+    path = Path(path)
+    require(path.suffix == '.rl' and not path.exists()
+            and not path.is_symlink(), 'refuse overwrite')
+    cli = os.environ.get('AKN_RELATE_CLI', '')
+    require(cli, 'CLI missing')
+    exe = Path(cli)
+    require(exe.is_absolute() and exe.is_file() and not exe.is_symlink()
+            and sha(exe.read_bytes()) == CLI_SHA256, 'CLI integrity')
     with tempfile.TemporaryDirectory(dir=path.parent) as wd:
-        temp=Path(wd)/'fresh.rl';store(g,temp); single=Path(wd)/'check';single.mkdir();p=single/'graph.rl';shutil.copyfile(temp,p);check_file(p,g);recover(p);os.link(p,path)
+        stage = Path(wd).resolve()
+        src = stage / 'work-store'
+        store(g, src)
+        single = stage / 'check'
+        single.mkdir()
+        p = single / 'graph.rl'
+        subprocess.run([str(exe), 'clone', str(src), str(p)],
+                       check=True, timeout=300, cwd=stage,
+                       env={'HOME': str(stage), 'PATH': '/usr/bin:/bin',
+                            'TMPDIR': str(stage), 'DO_NOT_TRACK': '1'})
+        require(list(single.iterdir()) == [p] and p.is_file()
+                and not p.is_symlink(), 'clone output')
+        check_file(p, g)
+        recover(p)
+        os.link(p, path)
 
 # Protect only private transport locators. The baseline's pointers and original
 # digests remain the recovery contract; no free-text substitution in legal data.
