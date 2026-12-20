@@ -44,6 +44,10 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/engine"
           source "$RUNNER_TEMP/engine/bin/activate"
           python -m pip install --only-binary=:all: --require-hashes --no-deps -r relate/requirements.lock
+          RELATE_TOOLS="$(mktemp -d "$RUNNER_TEMP/akn-relate.XXXXXXXX")"
+          trap 'rm -rf -- "$RELATE_TOOLS"' EXIT
+          AKN_RELATE_CLI="$(timeout --kill-after=5s 180s python -I -B relate/build_tool.py "$RELATE_TOOLS")"
+          export AKN_RELATE_CLI
           python -m unittest discover -s relate -p 'test_*.py'
           python relate/release.py build . delivery
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
