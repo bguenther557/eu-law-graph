@@ -90,6 +90,45 @@ def verify_delivery(out, expected):
     return p
 
 
+def receive(inbox, target, archive_sha, candidate_sha):
+    """Bypass the deprecated Node ZIP extractor, not the digest checks."""
+    import stat
+    import tempfile
+    import zipfile
+    need('RELEASE_TOKEN' not in os.environ, 'unexpected release credential')
+    need(not target.exists() and not target.is_symlink(), 'refuse overwrite')
+    need(inbox.is_dir() and not inbox.is_symlink(), 'missing transfer directory')
+    files = list(inbox.iterdir())
+    need(len(files) == 1 and files[0].is_file() and not files[0].is_symlink(), 'transfer scope')
+    expected = archive_sha.removeprefix('sha256:')
+    limit = 1_073_741_824
+    need(valid(expected) and 0 < files[0].stat().st_size <= limit, 'invalid transfer')
+    with files[0].open('rb') as raw, tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        need(hashlib.file_digest(raw, 'sha256').hexdigest() == expected, 'archive hash mismatch')
+        raw.seek(0)
+        output = Path(tmp) / 'verified'
+        output.mkdir()
+        with zipfile.ZipFile(raw) as z:
+            items = z.infolist()
+            names = (*ASSETS, 'candidate.json')
+            need(len(items) == len(names) and {i.orig_filename for i in items} == set(names), 'archive inventory')
+            need(sum(i.file_size for i in items) <= limit, 'archive too large')
+            for name in names:
+                info = z.getinfo(name)
+                need(info.filename == info.orig_filename == name and info.file_size > 0
+                     and stat.S_IFMT(info.external_attr >> 16) in (0, stat.S_IFREG)
+                     and not info.flag_bits & 1 and info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED),
+                     'unexpected archive member')
+                with z.open(info) as src, (output / name).open('xb') as dest:
+                    while block := src.read(1024 * 1024):
+                        need(dest.tell() + len(block) <= info.file_size, 'overlong archive member')
+                        dest.write(block)
+                    need(dest.tell() == info.file_size, 'incomplete archive member')
+        verify_delivery(output, candidate_sha)
+        output.rename(target)
+    print('Verified CI archive and exact delivery inventory')
+
+
 def main(verify_only=False):
     check_env(os.environ)
     commit = os.environ['GITHUB_SHA']
@@ -145,5 +184,8 @@ def main(verify_only=False):
     print('Release id',rid,'logical',p['logical_sha256'],'immutable',live.get('immutable'),'not activated')
     need(live.get('immutable') is True,'enable immutable releases before activation; existing mutable tag cannot be reused')
 if __name__ == '__main__':
-    need(sys.argv[1:] in ([], ['--verify-only']), 'invalid mode')
-    main(verify_only=bool(sys.argv[1:]))
+    if sys.argv[1:] == ['--receive']:
+        receive(Path('incoming'), Path('delivery'), os.environ['ARCHIVE_SHA256'], os.environ['CANDIDATE_SHA256'])
+    else:
+        need(sys.argv[1:] in ([], ['--verify-only']), 'invalid mode')
+        main(verify_only=bool(sys.argv[1:]))
