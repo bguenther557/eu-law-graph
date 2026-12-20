@@ -22,6 +22,50 @@ class Runtime(unittest.TestCase):
         self.assertEqual(data.count('contents: write'), 1)
         self.assertNotIn('FORCE_JAVASCRIPT_ACTIONS_TO_', data)
 
+    def test_transfer_without_legacy_node_extractor(self):
+        data = FLOW.read_text()
+        self.assertEqual(data.count('skip-decompress: true'), 2)
+        self.assertEqual(data.count('python3 -I relate/publish.py --receive'), 2)
+        self.assertNotIn('NODE_NO_WARNINGS', data)
+        self.assertNotIn('--no-deprecation', data)
+
+    def test_bound_archive_transfer(self):
+        import zipfile
+        self.assertTrue(hasattr(publish, 'receive'), 'missing raw transfer handler')
+        for variant in ('normal', 'bad-hash', 'bad-candidate', 'path', 'symlink', 'extra', 'changed-file'):
+            with self.subTest(case=variant), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                inbox, out = root/'incoming', root/'delivery'
+                inbox.mkdir()
+                inv = {n: {'size': len(n), 'sha256': publish.sha(n.encode())} for n in publish.ASSETS}
+                candidate = publish.fmt({'assets': inv, 'qa_sha256': inv['qa.json']['sha256'],
+                                         **inv['akn4eu.rl']}).encode()
+                archive = inbox/'transfer.zip'
+                with zipfile.ZipFile(archive, 'x', compression=zipfile.ZIP_STORED) as z:
+                    z.writestr('candidate.json', candidate)
+                    for n in publish.ASSETS:
+                        if n == 'qa.json' and variant == 'symlink':
+                            item = zipfile.ZipInfo(n)
+                            item.external_attr = 0o120777 << 16
+                            z.writestr(item, n.encode())
+                        else:
+                            z.writestr('../outside' if n == 'qa.json' and variant == 'path' else n,
+                                       b'drift' if variant == 'changed-file' else n.encode())
+                    if variant == 'extra':
+                        z.writestr('extra', b'x')
+                args = (inbox, out, '1'*64 if variant == 'bad-hash' else publish.sha(archive.read_bytes()),
+                        '2'*64 if variant == 'bad-candidate' else publish.sha(candidate))
+                if variant == 'normal':
+                    publish.receive(*args)
+                    self.assertEqual(publish.verify_delivery(out, args[-1])['assets'], inv)
+                    with self.assertRaises(ValueError):
+                        publish.receive(*args)
+                else:
+                    with self.assertRaises(ValueError):
+                        publish.receive(*args)
+                    self.assertFalse(out.exists())
+                    self.assertFalse((root/'outside').exists())
+
     def test_pins_and_expiry(self):
         self.assertIsNotNone(importlib.util.find_spec('action_guard'), 'missing runtime gate')
         import action_guard as g
