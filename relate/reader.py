@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import closing
+from datetime import date
 import hashlib
 import http.client
 from importlib.metadata import version
@@ -25,12 +26,16 @@ _PRE_RENAME = {
     490345629: '71c9079e91d7be31a7952f1218eb56a732070b3c07a627771b4648fe6b10dc55',
 }
 
+# Final unversioned edition, with the original logical graph and the new asset name.
+_HISTORICAL = {**_PRE_RENAME,
+               490827620: '1fe5acb7addc2ea5210953ab1232c4d0f77bf770b77204b3e2217ee84376b4b6'}
+
 
 def valid_source(m):
     rid = m.get('release_id')
     if type(rid) is not int:
         return False
-    if rid not in _PRE_RENAME:
+    if rid not in _HISTORICAL:
         name = 'eu-law-graph.rl'
         inv = m.get('assets')
         return (m.get('repo') == REPOSITORY and m.get('name') == name
@@ -39,7 +44,7 @@ def valid_source(m):
                 and isinstance(inv['qa.json'], dict)
                 and inv['qa.json'].get('sha256') == m.get('qa_sha256'))
     raw = json.dumps(m, sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
-    return hashlib.sha256((raw + '\n').encode()).hexdigest() == _PRE_RENAME[rid]
+    return hashlib.sha256((raw + '\n').encode()).hexdigest() == _HISTORICAL[rid]
 
 
 _FIXED = dict(schema='akn4eu/relate@1', engine='1.7.0')
@@ -60,6 +65,59 @@ def _invalid_number(value):
 
 def _json(text):
     return json.loads(text, object_pairs_hook=_strict_object, parse_constant=_invalid_number)
+
+
+_BATCH_KEYS = {'version', 'date', 'run_id', 'documents', 'parent_manifest_sha256'}
+_CHANGE_KEYS = _BATCH_KEYS | {'source_sha256', 'document_key', 'request_sha256'}
+_MANIFEST_KEYS = _CHANGE_KEYS | set('schema repo engine tag operation_id logical_sha256 predecessor '
+                                    'commit name size sha256 qa_sha256 assets reviews release_id asset_id'.split())
+
+
+def _hash(value):
+    return isinstance(value, str) and re.fullmatch('[a-f0-9]{64}', value)
+
+
+def _batch_manifest(m):
+    if set(m) != _MANIFEST_KEYS:
+        raise ValueError('Incomplete or unexpected batch manifest fields')
+    version, day = m['version'], m['date']
+    if not (isinstance(version, str) and re.fullmatch(r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}', version)
+            and m['tag'] == 'v' + version and isinstance(day, str) and date.fromisoformat(day).isoformat() == day
+            and all(_hash(m[k]) for k in ('run_id', 'operation_id', 'parent_manifest_sha256',
+                                          'request_sha256', 'predecessor', 'source_sha256'))
+            and m['document_key'] == 'batch:' + m['run_id']):
+        raise ValueError('Invalid batch release identity')
+    docs = m['documents']
+    if not (isinstance(docs, list) and all(isinstance(d, dict) and set(d) == {'document_key', 'source_sha256'}
+            and isinstance(d['document_key'], str) and d['document_key'].strip() and _hash(d['source_sha256'])
+            for d in docs) and len({d['document_key'] for d in docs}) == len(docs)):
+        raise ValueError('Invalid batch document inventory')
+    hashes = json.dumps([d['source_sha256'] for d in docs], separators=(',', ':')).encode()
+    if hashlib.sha256(hashes).hexdigest() != m['source_sha256']:
+        raise ValueError('Batch source digest mismatch')
+    review = m['reviews']
+    binding = {'operation_id', 'logical_sha256', 'request_sha256'}
+    if not (isinstance(review, dict) and set(review) == binding | {'qa1', 'qa2', 'status'}
+            and review['status'] == 'pass' and _hash(review['qa1']) and _hash(review['qa2'])
+            and review['qa1'] != review['qa2'] and all(review[k] == m[k] for k in binding)):
+        raise ValueError('Invalid batch review binding')
+    for asset in m['assets'].values():
+        if not (isinstance(asset, dict) and set(asset) == {'sha256', 'size'} and _hash(asset['sha256'])
+                and type(asset['size']) is int and 0 < asset['size'] <= 1_073_741_824):
+            raise ValueError('Invalid batch asset inventory')
+
+
+def _batch_change(m, rows):
+    if len(rows) != 1 or not isinstance(rows[0]['details'], str):
+        raise ValueError('Expected exactly one batch change')
+    data = _json(rows[0]['details'])
+    if not (isinstance(data, dict) and isinstance(data.get('delta'), dict)
+            and data['delta'].get('version') == m['version'] and isinstance(data.get('notes'), str)
+            and all(data.get(k) == m[k] for k in _CHANGE_KEYS)):
+        raise ValueError('Manifest and graph batch details do not match')
+    notes = data['notes'].encode()
+    if m['assets']['changes.md'] != dict(size=len(notes), sha256=hashlib.sha256(notes).hexdigest()):
+        raise ValueError('Manifest and graph notes do not match')
 
 
 def _manifest(value):
@@ -90,6 +148,10 @@ def _manifest(value):
         pattern = r'[0-9a-f]{40}' if key == 'commit' else r'[0-9a-f]{64}'
         if not isinstance(m.get(key), str) or not re.fullmatch(pattern, m[key]):
             raise ValueError(f'Invalid manifest {key}')
+    if (_BATCH_KEYS.intersection(m) or m['tag'].startswith('v')
+            or str(m.get('document_key', '')).startswith('batch:')
+            or (m['predecessor'] is not None and 'request_sha256' in m)):
+        _batch_manifest(m)
     return m
 
 
@@ -148,6 +210,9 @@ class Reader:
             if changes or self._predecessor is not None:
                 if changes != [dict(prev=self._predecessor or '')]:
                     raise ValueError('Manifest and graph predecessor do not match')
+            if 'version' in m:
+                _batch_change(m, self._rows('MATCH (c:Change {operation_id:$op}) '
+                                            'RETURN c.details AS details LIMIT 2', op=self._operation))
         except BaseException:
             self.close()
             raise
@@ -265,10 +330,47 @@ class Reader:
         self._check_projections([assertion])
         occurrence = self._one('Occurrence', assertion['origin'])
         occurrence['links'] = _json(occurrence['links'])
-        return dict(logical_sha256=self._logical, assertion=assertion, occurrence=occurrence,
-                    anchors=self._support('EvidenceAnchor', uid),
-                    rationales=self._support('Rationale', uid),
-                    reviews=self._support('ReviewDecision', uid))
+        result = dict(logical_sha256=self._logical, assertion=assertion, occurrence=occurrence,
+                      anchors=self._support('EvidenceAnchor', uid),
+                      rationales=self._support('Rationale', uid),
+                      reviews=self._support('ReviewDecision', uid))
+        event = assertion.get('revision_event', '')
+        if event.startswith('judgment-event:') or occurrence.get('ptr', '').startswith('/@judgment/'):
+            self._judgment_support(result, event)
+        return result
+
+    def _judgment_support(self, result, event):
+        # The overlay is attached to a contextual act artifact, not to the
+        # judgment file. Return the two actual witnesses in anchor order.
+        try:
+            assertion = result['assertion']
+            record = self._one('AnalysisRun', event)
+            data = _json(record['details'])
+            request = data['request']
+            raw = json.dumps(request, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+            index = data['revisions'].index(assertion['uid'])
+            link = request['proposal']['links'][index]
+            sources = [request['sources'][0], request['sources'][index + 1]]
+            mids = [f'manifest:{event}:{n}' for n in (0, index + 1)]
+            rows = self._rows('MATCH (a:EvidenceAnchor)-[:MANIFESTATION]->(m:SourceManifestation) '
+                              'WHERE a.revision=$rev RETURN a.uid AS anchor, properties(m) AS p '
+                              'ORDER BY anchor LIMIT 3', rev=assertion['uid'])
+            files = [_details(x['p']) for x in rows]
+            if not (record['schema'] == 'akn4eu/judgment@1' and record['operation_id'] == data['operation_id']
+                    and event == f"judgment-event:{data['operation_id']}:{data['index']}"
+                    and record['request_sha256'] == hashlib.sha256(raw.encode()).hexdigest()
+                    and request['action'] == 'judgment' and data['unit'] == assertion['src']
+                    and link['target']['canonical_ref'] == assertion['dst'] and link['relation'] == assertion['kind']
+                    and [a['details'] for a in result['anchors']] == link['evidence']
+                    and [r['details'] for r in result['reviews']] == request['reviews']
+                    and [x['anchor'] for x in rows] == [a['uid'] for a in result['anchors']]
+                    and [p['uid'] for p in files] == mids and [p['details'] for p in files] == sources
+                    and all(p['url'] == s['official_url'] and p['sha256'] == s['source_sha256']
+                            for p, s in zip(files, sources))):
+                raise ValueError('Inconsistent judgment records')
+            result.update(judgment_event=dict(data, uid=event), manifestations=files)
+        except (KeyError, TypeError, IndexError, AttributeError, ValueError) as exc:
+            raise ValueError('Missing or inconsistent judgment evidence') from exc
 
     def _counts(self, label):
         rows = self._rows(f'MATCH (n:{label}) RETURN n.status AS status, count(n) AS total')
@@ -280,7 +382,7 @@ class Reader:
         totals = {}
         for name, label in [('units', 'LegalUnit'), ('pair_reviews', 'PairReview'),
                             ('anchors', 'EvidenceAnchor'), ('rationales', 'Rationale'),
-                            ('reviews', 'ReviewDecision')]:
+                            ('reviews', 'ReviewDecision'), ('judicial_decisions', 'JudicialDecision')]:
             totals[name] = self._rows(f'MATCH (n:{label}) RETURN count(n) AS total')[0]['total']
         direct = self._rows('MATCH (:LegalUnit)-[p:CANONICAL_RELATION]->(:LegalUnit) '
                             'RETURN count(p) AS total')[0]['total']
