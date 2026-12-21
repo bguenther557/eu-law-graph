@@ -1,4 +1,4 @@
-"""Validate one immutable AKN4EU append request. No I/O or authorization."""
+"""Validate one immutable EU Law Graph append request. No I/O or authorization."""
 import hashlib
 import json
 import re
