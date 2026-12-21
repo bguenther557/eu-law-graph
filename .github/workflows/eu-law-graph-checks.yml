@@ -1,0 +1,106 @@
+name: EU Law Graph contract tests
+run-name: Contract tests at ${{ inputs.expected }}
+on:
+  workflow_dispatch:
+    inputs:
+      expected:
+        description: Exact main commit to test
+        type: string
+        required: true
+permissions: {}
+concurrency:
+  group: akn4eu-publisher
+  cancel-in-progress: false
+jobs:
+  contracts:
+    if: github.repository == 'bguenther557/eu-law-graph' && github.repository_id == '1312709195' && github.actor == 'bguenther557' && github.ref == 'refs/heads/main' && inputs.expected == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Require isolated test inputs
+        run: |
+          set -euo pipefail
+          test ! -e base && test ! -L base || exit 1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -I - <<'PY'
+          import json, hashlib, subprocess
+          from pathlib import Path
+          assert hashlib.sha256(Path('current.json').read_bytes()).hexdigest()=='1fe5acb7addc2ea5210953ab1232c4d0f77bf770b77204b3e2217ee84376b4b6'
+          assert hashlib.sha256(Path('relate/baseline.json').read_bytes()).hexdigest()=='d1fca0307821aabbb96f5c0d84e194c631350adf5cfd45918bb2f337b9ba845c'
+          assert subprocess.check_output(['git','rev-parse','HEAD^']).decode().strip()=='0c025eaa883db96147348a0863050a730a5eab74'
+          files=json.loads(Path('relate/baseline.json').read_bytes())['mappings']
+          assert len(files)==12
+          assert set(p.name for p in Path('.').glob('*.md') if p.name!='README.md')==set(x['source'][9:] for x in files)
+          for x in files:
+              p=Path(x['source'][9:]); assert p.parent==Path('.') and not p.is_symlink() and p.is_file()
+              b=p.read_bytes();assert len(b)==x['source_size'] and hashlib.sha256(b).hexdigest()==x['source_sha256']
+              p.unlink()
+          assert not any(p for p in Path('.').glob('*.md') if p.name!='README.md')
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 8088ea1a49ba457d2cd384ad3d7b93f1623d9e6a
+          path: base/original
+          fetch-depth: 1
+          show-progress: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*.md
+      - name: Replay tests with original inputs outside the active tree
+        run: |
+          set -euo pipefail
+          tools="$(mktemp -d "$RUNNER_TEMP/contract.XXXXXXXX")"
+          trap 'rm -rf -- "$tools" base/original' EXIT
+          test "$(git -C base/original rev-parse HEAD)" = '8088ea1a49ba457d2cd384ad3d7b93f1623d9e6a'
+          python3 -m venv "$RUNNER_TEMP/engine"
+          source "$RUNNER_TEMP/engine/bin/activate"
+          python -m pip install --only-binary=:all: --require-hashes --no-deps -r relate/requirements.lock
+          AKN_RELATE_CLI="$(timeout --kill-after=5s 180s python -I -B relate/build_tool.py "$tools")"
+          export AKN_RELATE_CLI
+          if ! python -B -m unittest discover -s relate -p 'test_*.py' >"$tools/result" 2>&1; then
+            printf '%s\n' 'Contract tests failed. Inspect a private replay at this commit.' >&2
+            exit 1
+          fi
+          python -I - "$tools/result" <<'PY'
+          import re,sys,pathlib
+          t=pathlib.Path(sys.argv[1]).read_text()
+          count,=re.findall(r'^Ran (\d+) tests? in ',t,re.M)
+          assert int(count)>=164 and t.strip().endswith('OK')
+          print('Contract tests passed:',count)
+          PY
+  retire:
+    needs: contracts
+    if: github.repository == 'bguenther557/eu-law-graph' && github.repository_id == '1312709195' && github.actor == 'bguenther557' && github.triggering_actor == github.actor && github.ref == 'refs/heads/main' && inputs.expected == github.sha && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Atomically remove only the twelve verified copies at the tested head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I - <<'PY'
+          import os,http.client,json,re
+          head=os.environ['GITHUB_SHA']
+          assert re.fullmatch('[a-f0-9]{40}',head)
+          names=['2016-05-04_EU_Parliament_Council_GDPR_Regulation_2016-679_recital_article_case_law_mapping.md', '2022-12-14_EU_Parliament_Council_DORA_Regulation_2022-2554_recital_article_case_law_mapping.md', '2024-03-13_EU_Commission_DORA_Delegated_Regulation_2024-1774_recital_article_case_law_mapping.md', '2024-06-13_European_Parliament_and_Council_Regulation_EU_2024-1689_recital_article_mapping.md', '2024-10-18_EU_Commission_NIS2_Implementing_Regulation_2024-2690_recital_article_annex_mapping.md', '2024-10-23_European_Parliament_and_Council_Regulation_EU_2024-2847_recital_article_mapping.md', '2025-11-28_European_Commission_Implementing_Regulation_EU_2025-2392_recital_article_annex_mapping.md', '2025-11-28_European_Commission_Implementing_Regulation_EU_2025-2392_recital_article_mapping.md', '2026-07-08_European_Parliament_and_Council_Regulation_EU_2026-1744_recital_article_mapping.md', '2026-07-27_EU_Commission_C_2026_5252_final_CRA_guidance_mapping.md', '2026-11-05_EU_Commission_C_2026_7702_final_AI_Act_Article_50_guidance_mapping.md', 'cross-relations-mappings.md']
+          assert len(set(names))==12 and all('/' not in n and n.endswith('.md') and n!='README.md' for n in names)
+          changes=dict(deletions=[dict(path=n) for n in names])
+          inp=dict(branch=dict(repositoryNameWithOwner='bguenther557/eu-law-graph',branchName='main'),expectedHeadOid=head,message=dict(headline='chore: retire verified migration snapshots from the active tree'),fileChanges=changes)
+          q='mutation($i: CreateCommitOnBranchInput!) { createCommitOnBranch(input:$i) { commit { oid } } }'
+          conn=http.client.HTTPSConnection('api.github.com',timeout=40)
+          conn.request('POST','/graphql',json.dumps(dict(query=q,variables={'i':inp})),{'Authorization':'Bearer '+os.environ['GH_TOKEN'],'User-Agent':'eu-law-graph','Content-Type':'application/json'})
+          res=conn.getresponse();assert res.status==200
+          obj=json.loads(res.read());assert not obj.get('errors')
+          oid=obj['data']['createCommitOnBranch']['commit']['oid'];assert re.fullmatch('[a-f0-9]{40}',oid)
+          print('Recorded verified retirement at',oid)
+          PY
