@@ -34,7 +34,7 @@ jobs:
           from pathlib import Path
           assert hashlib.sha256(Path('current.json').read_bytes()).hexdigest()=='1fe5acb7addc2ea5210953ab1232c4d0f77bf770b77204b3e2217ee84376b4b6'
           assert hashlib.sha256(Path('relate/baseline.json').read_bytes()).hexdigest()=='d1fca0307821aabbb96f5c0d84e194c631350adf5cfd45918bb2f337b9ba845c'
-          assert subprocess.check_output(['git','rev-parse','HEAD^']).decode().strip()=='0c025eaa883db96147348a0863050a730a5eab74'
+          assert subprocess.check_output(['git','rev-parse','HEAD^']).decode().strip()=='74697e149ae2da51537f00ebe7c9f508e0ec7b21'
           files=json.loads(Path('relate/baseline.json').read_bytes())['mappings']
           assert len(files)==12
           assert set(p.name for p in Path('.').glob('*.md') if p.name!='README.md')==set(x['source'][9:] for x in files)
@@ -65,7 +65,7 @@ jobs:
           python -m pip install --only-binary=:all: --require-hashes --no-deps -r relate/requirements.lock
           AKN_RELATE_CLI="$(timeout --kill-after=5s 180s python -I -B relate/build_tool.py "$tools")"
           export AKN_RELATE_CLI
-          if ! python -B -m unittest discover -s relate -p 'test_*.py' >"$tools/result" 2>&1; then
+          if ! python -B -m unittest discover -s relate -p 'test_*.py' >"$tools/stdout" 2>"$tools/result"; then
             printf '%s\n' 'Contract tests failed. Inspect a private replay at this commit.' >&2
             exit 1
           fi
@@ -73,7 +73,7 @@ jobs:
           import re,sys,pathlib
           t=pathlib.Path(sys.argv[1]).read_text()
           count,=re.findall(r'^Ran (\d+) tests? in ',t,re.M)
-          assert int(count)>=164 and t.strip().endswith('OK')
+          assert int(count)>=210 and t.strip().endswith('OK')
           print('Contract tests passed:',count)
           PY
   retire:
