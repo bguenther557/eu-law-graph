@@ -1,14 +1,20 @@
-# AKN4EU
+# EU Law Graph
 
-A research graph for navigating EU legislation, guidance and judgments. Use it to find a passage, inspect the rationale behind a mapping, or challenge it against the official sources. This project is independent of the EU and is not an official AKN4EU XML distribution.
+*Our edge? Every edge has a reason.*
+
+EU Law Graph connects provisions of EU legislation with guidance and judgments. Each confirmed relationship comes with a rationale and references to its supporting passages. Use it to find a passage, inspect the rationale behind a mapping, or challenge it against the official sources. This project is independent of the EU and is not an official AKN4EU XML distribution.
+
+The [trademark policy](./docs/TRADEMARK_POLICY.md) explains how to refer to the project, cite a release and label forks.
 
 ## Which file is current?
 
 **Only [current.json](./current.json) at a pinned `main` commit selects the operative graph.** Download `akn4eu.rl` from the exact release it names. Never select by date, by filename alone or by the GitHub “latest” shortcut. Each release includes `manifest.json`, `qa.json` and `changes.md`. The release manifest identifies the graph asset, byte length, SHA-256, logical graph digest, build commit, predecessor and reviewed operation. The Git source archive alone does not include that binary.
 
+**Repository rename.** Use `bguenther557/eu-law-graph` for all downloads. Historical releases still record `bguenther557/AKN4EU` in their signed-off metadata. Use the current reader with the unmodified manifest. The filename `akn4eu.rl` and the `akn4eu/` schemas remain stable for compatibility. The rename changes no legal text or mapping.
+
 For read-only legal research, agents need only the native `.rl` file and a compatible reader after verifying the release. No archive extraction, Relate CLI or rebuild is required. A storage-only edition can have a new release tag, asset ID and file SHA-256 with the same legal operation ID and logical digest. Always use the tag and asset ID from the pinned manifest, not a tag guessed from the operation ID.
 
-The eleven instrument files and `cross-relations-mappings.md` at [the migration baseline](https://github.com/bguenther557/AKN4EU/tree/8088ea1a49ba457d2cd384ad3d7b93f1623d9e6a) are **historical, read-only reconstruction inputs**, not current mappings or publication targets. `requests/` contains sealed transaction inputs, not an alternative editable graph. Even a public release or a completed request is not an activation receipt. If the manifest or asset cannot be verified, stop: do not fall back to those files.
+The eleven instrument files and `cross-relations-mappings.md` at [the migration baseline](https://github.com/bguenther557/eu-law-graph/tree/8088ea1a49ba457d2cd384ad3d7b93f1623d9e6a) are **historical, read-only reconstruction inputs**, not current mappings or publication targets. `requests/` contains sealed transaction inputs, not an alternative editable graph. Even a public release or a completed request is not an activation receipt. If the manifest or asset cannot be verified, stop: do not fall back to those files.
 
 ## Read locally
 
@@ -55,7 +61,7 @@ For all current cross-act assessments use `current-assessment.json` from that ex
 
 ## Corrections and provenance
 
-[Open an issue](https://github.com/bguenther557/AKN4EU/issues) with a release tag, revision UID, source and target addresses, the disputed interpretation and exact official pinpoints. Do not include private material. New expressions use the [reviewed handoff](./relate/HANDOFF.md), both directions of every affected pair and independent reviews, including omissions. The controlled release workflow builds a fresh snapshot; the active manifest moves only after independent download and verification. Revisions must preserve their predecessor and original grounds. A new interpretation must never be smuggled in through a structural correction.
+[Open an issue](https://github.com/bguenther557/eu-law-graph/issues) with a release tag, revision UID, source and target addresses, the disputed interpretation and exact official pinpoints. Do not include private material. New expressions use the [reviewed handoff](./relate/HANDOFF.md), both directions of every affected pair and independent reviews, including omissions. The controlled release workflow builds a fresh snapshot; the active manifest moves only after independent download and verification. Revisions must preserve their predecessor and original grounds. A new interpretation must never be smuggled in through a structural correction.
 
 **Official sources prevail.** Check [EUR-Lex and the Official Journal](https://eur-lex.europa.eu/), [CURIA](https://curia.europa.eu/) and the relevant official national court publications. The mappings and interpretations are AI-assisted, unofficial research, not legal advice. They may be incomplete, incorrect or outdated. [AKN4EU](https://op.europa.eu/en/web/eu-vocabularies/akn4eu) informs the structure; no official conformance or endorsement is claimed.
 
