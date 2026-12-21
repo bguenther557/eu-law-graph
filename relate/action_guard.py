@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 FLOW = '.github/workflows/akn4eu-release.yml'
-WORKFLOW_SHA256 = '71acb5d2cdcae89634c23ca850ac0b05b5b2896aa7c844592389c42f1dd66880'
+WORKFLOW_SHA256 = 'f056d029739f71f2bd0c46a494323c15d88d186075b874dc6672db99b52d311f'
 # Require a fresh review before Node 24 EOL (2028-04-30). The controller also
 # checks each upstream action.yml and the complete runner logs on every run.
 RECHECK_BY = dt.date(2027, 10, 1)
@@ -29,7 +29,7 @@ def verify_workflow(data, today):
         raise ValueError('Action runtime review expired. Review runner support before release.')
     actions = re.findall(r'^ *- uses: (\S+)', data.decode('utf-8'), re.MULTILINE)
     expected = ['actions/' + name + '@' + PINS[name][0] for name in (
-        'checkout', 'upload-artifact', 'checkout', 'download-artifact',
+        'checkout', 'checkout', 'upload-artifact', 'checkout', 'download-artifact',
         'checkout', 'download-artifact')]
     # Comparing all bytes covers unfamiliar YAML syntax, additional jobs and overrides.
     if actions != expected or hashlib.sha256(data).hexdigest() != WORKFLOW_SHA256:
