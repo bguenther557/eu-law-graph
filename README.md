@@ -59,6 +59,10 @@ For all current cross-act assessments use `current-assessment.json` from that ex
 - A judgment points to legislation, not the reverse. `interprets`, `applies`, `reviews_validity_of` and `references` mean different things. A citation is not a holding. A case summary is not the text of the judgment. Check the decision, actual object of review and pinpoint before reliance.
 - Formal references, coordination, analytical comparisons and terminology are separate families. Analytical comparisons do not establish compliance, equivalence, displacement, legal priority or transitive effects. A confidence label cannot create binding force.
 
+## Batches and revisions
+
+[Version rules and batch contract](./relate/BATCH.md) describe how additions, corrections and withdrawals become one reviewed snapshot. For a numbered release, find `docs/releases/YYYY-MM-DD-vX.Y.Z.md` at its build commit. Compare the direct predecessor with `changes_since`, then inspect the affected addresses and their evidence. Earlier tags and source checksums are not renamed. The historical source files used for migration are no longer required at the root of `main`.
+
 ## Corrections and provenance
 
 [Open an issue](https://github.com/bguenther557/eu-law-graph/issues) with a release tag, revision UID, source and target addresses, the disputed interpretation and exact official pinpoints. Do not include private material. New expressions use the [reviewed handoff](./relate/HANDOFF.md), both directions of every affected pair and independent reviews, including omissions. The controlled release workflow builds a fresh snapshot; the active manifest moves only after independent download and verification. Revisions must preserve their predecessor and original grounds. A new interpretation must never be smuggled in through a structural correction.
