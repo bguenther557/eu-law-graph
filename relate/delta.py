@@ -30,15 +30,15 @@ def check_sha(value, context):
     require(type(value) is str and re.fullmatch('[a-f0-9]{64}', value), context)
 
 
-def validate(request, predecessor, registry, known_units):
+def validate(request, predecessor, registry, known_units, *, existing_judgments=()):
     """Return None only on a consistent handoff. Caller supplies a trusted predecessor snapshot."""
     try:
-        _validate(request, predecessor, registry, known_units)
+        _validate(request, predecessor, registry, known_units, existing_judgments)
     except (TypeError, KeyError, IndexError, AttributeError, RecursionError, OverflowError) as exc:
         raise ValueError('malformed change or snapshot') from exc
 
 
-def _validate(r, predecessor, registry, known):
+def _validate(r, predecessor, registry, known, existing_judgments):
     fields(r, 'schema operation_id predecessor document_key source_sha256 official_url publication qa instrument cross', 'request')
     require(r['schema'] == 'akn4eu/change@1', 'schema')
     check_sha(predecessor, 'predecessor')
@@ -52,6 +52,7 @@ def _validate(r, predecessor, registry, known):
     require(not any(k.startswith(key + '/') for k in known), 'unit namespace collision')
     release(r, registry, known)
     nodes = inventory(r)
+    new_judgments(r['instrument']['case_law'], known, existing_judgments)
     native_edges(r['instrument'], nodes)
     cross_edges(r, registry, known, nodes)
     verify_qa(r)
@@ -60,8 +61,61 @@ def _validate(r, predecessor, registry, known):
 LANGUAGES = dict(zip(
     'bul ces dan deu ell eng est fin fra gle hrv hun ita lav lit mlt nld pol por ron slk slv spa swe'.split(),
     'bg cs da de el en et fi fr ga hr hu it lv lt mt nl pl pt ro sk sl es sv'.split(), strict=True))
-DOCUMENT = re.compile(r'celex:(3[0-9]{4}[RLD][0-9]{4}|5[0-9]{4}XC[0-9]{5}|0[0-9]{4}[RLD][0-9]{4}-[0-9]{8})@(oj|consolidated):([a-z]{3})')
+DOCUMENT = re.compile(r'celex:(3[0-9]{4}[RLD][0-9]{4}|5[0-9]{4}XC(?:[0-9]{5}|[0-9]{4}\([0-9]{2}\))|0[0-9]{4}[RLD][0-9]{4}-[0-9]{8})@(oj|consolidated):([a-z]{3})')
 LEGACY_GUIDE = 'commission-guidance:C2026-5252-FINAL@final:eng'
+CRA_OJ = '52026XC06013'  # same work; do not assume verbatim identity between editions
+
+
+# Literal English manifestations identified by the issuer, not by guessing a
+# language slot or inferring a CELEX from a publication or filing number.
+CELLAR = 'https://publications.europa.eu/resource/cellar/'
+XHTML = {
+    '32002L0058': ('cb5af945-9d9f-40e6-acee-bd0c5bb4ed0a.0004.01/DOC_1',
+                   '1b41bc43b88d8e8c2e9ea759e5ba0bad00cad268a5d6ffd1d4cee6fcc262cba8'),
+    '32013R0611': ('63a1226b-de5f-11e2-9165-01aa75ed71a1.0006.03/DOC_1',
+                   'e73fbcd3a04d621b5e82da7df13e992891d06ba388d77eaa9f3dcc4408e75f4c'),
+    '32026R0881': ('e117d914-3c51-11f1-814f-01aa75ed71a1.0006.03/DOC_1',
+                   '87e373481fb6df59f6634f6e9613a58b26d1617ac603c9f1df8258525911c0a9'),
+    '32025R0302': ('e91f75d5-ef2b-11ef-981b-01aa75ed71a1.0006.03/DOC_1',
+                   'a0b89676a743477ba1f7d1c074435dae31a835f6155928ab61b2623c76b13a32'),
+    '32025R0301': ('36795cde-ef2b-11ef-981b-01aa75ed71a1.0006.03/DOC_1',
+                   '052c6f97988fc7e0753c2fc64d7b9aa985b3aab309e4e6d7bfc54f11c4b83554'),
+    '32024R1772': ('fa35ec94-328d-11ef-a61b-01aa75ed71a1.0006.03/DOC_1',
+                   'ff97c2c669031563bfe256ae39a06f9d07b9136267577e447f1ac339265816c0'),
+    '52023XC0914(01)': ('183d538e-5299-11ee-9220-01aa75ed71a1.0006.03/DOC_1',
+                        'f4f9ca965ed4d5f2635cfce89c2b66d04a39ec6a406d11e8694717179d43fb01'),
+    '52023XC0918(01)': ('2ee6f8bb-55be-11ee-9220-01aa75ed71a1.0006.03/DOC_1',
+                        '911ba5e17c4c49b0d1f89a4fb1265e779d1919883c046a663f9bf844b179c027'),
+    '32022L2555': ('9b84d482-85bd-11ed-9887-01aa75ed71a1.0006.03/DOC_1',
+                   '6ee66d5c419d9a056fb98d94083cacf9b818803bd6b416435718e0d4919cb589'),
+    '32022L2557': ('c4d36f49-85bc-11ed-9887-01aa75ed71a1.0006.03/DOC_1',
+                   'fd1e80bbc7ee68a0b35fd51f4a2b618298258a58c6e7b8e0b971fb5cebb279d0'),
+    '32023R2450': ('6e1f36df-76c8-11ee-99ba-01aa75ed71a1.0006.03/DOC_1',
+                   '2cd8c00639dce506d2d8335d0529f4cb71d6380863039d35e099e141cd3b94f3'),
+    '52025XC04990': ('33a7b2c1-8f71-11f0-bfe2-01aa75ed71a1.0006.03/DOC_1',
+                     '6456eb1c538582267e62309165e417d4ac04387aad34d4e5dd7a9b1a63b2b7a9'),
+    '52026XC03712': ('81a39818-7e58-11f1-bf5e-01aa75ed71a1.0006.03/DOC_1',
+                     '3059d700e8375e076398a0b26ac3e971bc847a444259ecc345db151c8bafe4d7'),
+}
+NEWSROOM = 'https://ec.europa.eu/newsroom/dae/redirection/document/'
+ENISA = 'enisa-guidance:ISBN9789292047047-V1.0@final:eng'
+# key -> (exact PDF URL, digest, document date). For ENISA use the publisher's
+# release date; the cover gives month and version, not a separate adoption day.
+FINAL_GUIDANCE = {
+    ENISA: ('https://www.enisa.europa.eu/sites/default/files/2025-06/'
+            'ENISA_Technical_implementation_guidance_on_cybersecurity_risk_management_measures_version_1.0.pdf',
+            'f03186edb047ece269ab9deeb3f0ec6172582ccc577617f0eb79e9bf96a7021b', '2025-06-26'),
+    'commission-guidance:C2025-5053-FINAL@final:eng': (NEWSROOM + '112455',
+        'fe39f41d061184a913c32f1f92aaaa30a096858fa168c6053e22a19eef58910e', '2025-07-29'),
+    'commission-guidance:C2025-5052-FINAL@final:eng': (NEWSROOM + '112367',
+        '298bf8677884b333fae6d5f84aac947f45a59dff6027ca038ba08615092fd82f', '2025-07-29'),
+    'commission-guidance:C2025-7719-FINAL@final:eng': (NEWSROOM + '118340',
+        '13481bd90108505c477165c8aefb13dbe7a83847bad0e983e09115f78aeefe78', '2025-11-19'),
+}
+
+
+def issue_date(celex):
+    return date(f'{celex[1:5]}-{celex[7:9]}-{celex[9:11]}')
 
 
 def date(value):
@@ -73,10 +127,18 @@ def date(value):
 
 
 def expression(key):
+    if key in FINAL_GUIDANCE:
+        return None, 'en'
     result = DOCUMENT.fullmatch(key)
     require(result, 'expression')
     celex, edition, language = result.groups()
-    require(int(celex[1:5]) >= 1951 and int(celex.split('-')[0][7 if celex[0] == '5' else 6:]) > 0, 'expression')
+    require(int(celex[1:5]) >= 1951, 'expression')
+    if '(' in celex:
+        require(issue_date(celex) < dt.date(2023, 10, 1) and int(celex[-3:-1]) > 0, 'expression')
+    else:
+        if celex.startswith('5'):
+            require(int(celex[1:5]) >= 2023, 'expression')
+        require(int(celex.split('-')[0][7 if celex[0] == '5' else 6:]) > 0, 'expression')
     require(language in LANGUAGES and celex.startswith('0') == (edition == 'consolidated'), 'expression')
     if edition == 'consolidated':
         d = celex[-8:]
@@ -86,6 +148,11 @@ def expression(key):
 
 def official(key, url):
     celex, lang = expression(key)
+    if key in FINAL_GUIDANCE:
+        require(url == FINAL_GUIDANCE[key][0], 'official_url')
+        return
+    if lang == 'en' and celex in XHTML and url == CELLAR + XHTML[celex][0]:
+        return
     base = 'https://eur-lex.europa.eu/legal-content/' + lang.upper() + '/TXT/'
     require(url in [base + fmt + '?uri=CELEX:' + celex for fmt in ('', 'PDF/', 'HTML/')], 'official_url')
 
@@ -98,41 +165,83 @@ PRIVATE = re.compile(
     r'|gh[pousr]_[a-z\d]{20}|github_pat_|-----BEGIN [\w ]*PRIVATE KEY|\bsk-[a-z\d_-]{20}', re.I)
 
 
-def public_json(x, field=None, depth=0):
+# Only in the exact-source columns of the closed change schema. Each quote
+# (including mirrors and prior evidence) still has to resolve byte-for-byte
+# against its designated text. Never accept arbitrary paths on an EU domain.
+CITATION_URL = re.compile(
+    r"(?:^|(?<=[\s(\[<\"'‘“]))(?:"
+    r'https?://data\.europa\.eu/eli/(?:reg|dir|dec|reg_impl|reg_del|dir_impl|dir_del|dec_impl|dec_del|C)'
+    r'/[0-9]{4}/[1-9][0-9]{0,5}/(?:oj|[0-9]{4}-[0-9]{2}-[0-9]{2})'
+    r'|https://eur-lex\.europa\.eu/legal-content/([A-Z]{2})/TXT/(?:HTML/|PDF/)?\?uri=CELEX:'
+    r'([0356][0-9]{4}[A-Z]{1,2}[0-9]{4,5}(?:\([0-9]{2}\)|-[0-9]{8})?)'
+    r'|https://www\.enisa\.europa\.eu/publications/nis2-technical-implementation-guidance'
+    r")(?![\w/])(?=[)\]>\"'’”]*[.,;:]?(?:\s|$))")
+VERBATIM = frozenset(('text', 'quote', 'quote_verbatim', 'source_quote', 'target_quote'))
+
+
+def screen_citation(match):
+    lang, code = match.groups()
+    if code:
+        require(lang.lower() in LANGUAGES.values(), 'unsafe language in citation')
+        if code.startswith('6'):
+            require(re.fullmatch(r'6[0-9]{4}[CT]J[0-9]{4}', code) and int(code[-4:]), 'unsafe case citation')
+        else:
+            edition = 'consolidated' if code.startswith('0') else 'oj'
+            language = next(k for k, v in LANGUAGES.items() if v == lang.lower())
+            try:
+                expression(f'celex:{code}@{edition}:{language}')
+            except ValueError:
+                raise ValueError('unsafe document citation') from None
+    return ' '
+
+
+def public_json(x, field=None, depth=0, *, change_evidence=False):
     require(depth < 32, 'unsafe nesting')
     if type(x) is dict:
         for k, v in x.items():
             require(type(k) is str, 'JSON keys')
-            public_json(v, k, depth+1)
+            public_json(v, k, depth+1, change_evidence=change_evidence)
     elif type(x) is list:
         for item in x:
-            public_json(item, None, depth+1)
+            public_json(item, None, depth+1, change_evidence=change_evidence)
     elif type(x) is str:
         if field not in ('official_url', 'subject'):  # exact allowlist on every permitted occurrence
+            if change_evidence and field in VERBATIM:
+                x = CITATION_URL.sub(screen_citation, x)  # temporary screening copy; never rewrite the source
             decoded = unicodedata.normalize('NFKC', x)
-            for _ in range(3):
+            for _ in range(5):
                 require(not PRIVATE.search(decoded), 'private or unsafe text')
                 if '%' not in decoded:
                     break
-                decoded = unicodedata.normalize('NFKC', unquote(decoded))
+                nxt = unicodedata.normalize('NFKC', unquote(decoded))
+                if nxt == decoded:
+                    break
+                decoded = nxt
+            else:
+                raise ValueError('unsafe text encoding')
     else:
         require(x is None or type(x) in (bool, int), 'unsafe JSON type')
 
 
 def release(r, registry, known):
     key = r['document_key']
-    expression(key)
+    celex, _ = expression(key)
     official(key, r['official_url'])
+    if key in FINAL_GUIDANCE:
+        require(r['source_sha256'] == FINAL_GUIDANCE[key][1], 'source_sha256: final PDF')
+    elif r['official_url'].startswith(CELLAR):
+        require(r['source_sha256'] == XHTML[celex][1], 'source_sha256: official XHTML')
     flags = 'public rights_cleared privacy_checked official_verified'
     grant = r['publication']
     fields(grant, flags + ' source_sha256 document_key', 'publication')
     require(all(grant[k] is True for k in flags.split()) and grant['document_key'] == key and
             grant['source_sha256'] == r['source_sha256'], 'publication')
+    require(not (LEGACY_GUIDE in registry and work(key) == CRA_OJ), 'already registered: guidance work')
     for old in registry:
         if old != LEGACY_GUIDE:
             expression(old)
         require(any(ref.startswith(old + '/') and text.strip() for ref, text in known.items()), 'registry text')
-    public_json(r)
+    public_json(r, change_evidence=True)
 
 
 GATES = ('status endpoint_integrity quote_fidelity semantic_tuple_uniqueness '
@@ -163,7 +272,11 @@ def strings(values, context, required=False):
 def metadata(r):
     inst, key = r['instrument'], r['document_key']
     celex, lang = expression(key)
-    guide = celex.startswith('5')
+    guide = celex is None or celex.startswith('5')
+    if celex is None:
+        names = ('REPORT',) if key == ENISA else ('COMMUNIC',)
+    else:
+        names = ('NOTICE', 'COMMUNIC') if guide else ACT_TYPES[celex[5]]
     fields(inst, 'schema contract_profile producer ontology target_schema_contract metadata nodes headings '
            'structural_edges case_law canonical_edges intentional_absences qa_lineage', 'instrument')
     require(inst['schema'] == 'akn4eu/legal-mapping@1.0.0' and inst['contract_profile'] == 'native_full', 'profile')
@@ -181,11 +294,18 @@ def metadata(r):
     prose(meta['document'], 'document')
     require(meta['celex'] == celex and meta['document_key'] == key and meta['akn4eu_frbr_language'] == lang
             and meta['akn4eu_root_element'] == ('doc' if guide else 'act') and meta['akn4eu_document_name'] in
-            (('NOTICE', 'COMMUNIC') if guide else ACT_TYPES[celex[5]]), 'source identity')
+            names, 'source identity')
     require(meta['akn4eu_frbrprescriptive'] is (not guide), 'prescriptive')
     published = date(meta['publication_date'])
     require(date(meta['document_date']) <= published, 'chronology')
-    if celex.startswith('0'):
+    if celex is None:
+        require(meta['document_date'] == FINAL_GUIDANCE[key][2] and
+                (key != ENISA or meta['publication_date'] == meta['document_date']), 'final guidance date')
+    elif '(' in celex:
+        require(published == issue_date(celex), 'publication date')
+    elif celex.startswith('5'):
+        require(published >= dt.date(2023, 10, 1) and published.year == int(celex[1:5]), 'publication date')
+    elif celex.startswith('0'):
         require(published.isoformat().replace('-', '') == celex[-8:], 'edition date')
     ledger = meta['source_attributions']
     fields(ledger, 'schema records', 'attributions')
@@ -193,7 +313,8 @@ def metadata(r):
     require(len(array(ledger['records'], 'attributions')) == 1, 'source attribution')
     src = ledger['records'][0]
     fields(src, 'id provider official_url source_sha256 verified_on notice', 'attribution')
-    require(src['id'] == 'official' and src['provider'] == 'European Union' and src['official_url'] == r['official_url']
+    provider = 'European Union Agency for Cybersecurity' if key == ENISA else 'European Union'
+    require(src['id'] == 'official' and src['provider'] == provider and src['official_url'] == r['official_url']
             and src['source_sha256'] == r['source_sha256'] and date(src['verified_on']) >= published, 'source attribution')
     prose(src['notice'], 'attribution notice')
     audit = meta['case_law_research']
@@ -201,6 +322,9 @@ def metadata(r):
     require(audit['non_exhaustive'] is True and date(audit['cutoff_date']) >= date(meta['document_date']), 'case law audit')
     prose(audit['result'], 'case law audit')
     return guide
+
+
+UNNUMBERED = r'guidance-unnumbered-(?:(?!000)[0-9]{3}|[1-9][0-9]{3,})'
 
 
 def inventory(r):
@@ -220,8 +344,13 @@ def inventory(r):
                 judgment(node, decisions_seen, inst['metadata'])
             elif point:
                 n = node['guidance_point_number']
-                require(kind == 'article_paragraph' and node['semantic_type'] == 'guidance_point' and type(n) is int
-                        and n > 0 and local == f'guidance-point-{n:03d}', 'guidance point')
+                require(node['semantic_type'] == 'guidance_point', 'guidance point')
+                if n is None:
+                    require((kind == 'article_paragraph' and re.fullmatch(UNNUMBERED, local)) or
+                            (kind == 'annex_point' and re.fullmatch(NODE_IDS[kind], local)), 'guidance unit')
+                else:
+                    require(kind == 'article_paragraph' and type(n) is int and n > 0
+                            and local == f'guidance-point-{n:03d}', 'guidance point')
             else:
                 require(kind in NODE_IDS and re.fullmatch(NODE_IDS[kind], local)
                         and (group == 'headings') == (kind == 'heading'), 'node type')
@@ -314,6 +443,7 @@ def local_semantics(e, source, target):
         if relation in ('applies','reviews_validity_of'):
             require(t != 'recital' and 'guidance_point_number' not in target, 'operative target')
         if relation == 'reviews_validity_of':
+            require(source['decision']['court'] in ('C', 'T'), 'EU validity jurisdiction')
             require(e.get('validity_outcome') in ('valid','invalid','partially_invalid'), 'validity outcome')
         require(e['legal_effect'] == ('none_asserted' if relation == 'references' else 'interpretive'), 'judicial effect')
         return
@@ -389,7 +519,9 @@ DISCLAIMER = 'No compliance, equivalence, displacement or priority is asserted.'
 
 def work(doc):
     if doc == LEGACY_GUIDE:
-        return doc
+        return CRA_OJ
+    if doc in FINAL_GUIDANCE:
+        return doc.split('@')[0]
     code = expression(doc)[0]
     return '3'+code[1:].split('-')[0] if code[0] == '0' else code
 
@@ -399,9 +531,10 @@ def endpoint(ep, registry, texts):
     doc, ref = ep['document_key'], ep['canonical_ref']
     require(doc in registry and ref.startswith(doc+'/') and ref in texts and texts[ref].strip(), 'endpoint')
     local = ref.split('/', 1)[1]
-    guide = doc == LEGACY_GUIDE or doc.startswith('celex:5')
+    guide = doc == LEGACY_GUIDE or doc in FINAL_GUIDANCE or doc.startswith('celex:5')
     if guide:
-        require(re.fullmatch('guidance-point-[0-9]+', local), 'guidance endpoint')
+        require(re.fullmatch('guidance-point-[0-9]+', local) or re.fullmatch(UNNUMBERED, local) or
+                re.fullmatch(NODE_IDS['annex_point'], local), 'guidance endpoint')
         return 'guidance'
     for kind in ('article_paragraph','recital','annex_point'):
         if re.fullmatch(NODE_IDS[kind], local):
@@ -413,6 +546,8 @@ def endpoint(ep, registry, texts):
         return 'article_paragraph'
     if local in ('act', 'preamble-legal-basis'):
         return local
+    if ref=='celex:32024R2690@oj:eng/preamble-citation-2' and sha(texts[ref])=='e01c5bfde008fa55d4a0358137db9fad49d57a293c75986823e63b89dad0515e':
+        return 'preamble-legal-basis'
     raise ValueError('unsupported endpoint type')
 
 
@@ -495,6 +630,8 @@ def cross_edges(r, registry, known, nodes):
         s, t = endpoint(src, docs, texts), endpoint(dst, docs, texts)
         left, right = src['document_key'], dst['document_key']
         require(key in (left,right) and work(left) != work(right), 'cross endpoint pair')
+        if src['canonical_ref']=='celex:32024R2690@oj:eng/preamble-citation-2':
+            require(right=='celex:32022L2555@oj:eng' and dst['canonical_ref'].split('/')[-1] in ('article-Art21-Para5','article-Art23-Para11'),'wrong enabling provision')
         require(identifier(e['edge_id']) not in ids, 'duplicate cross identifier')
         ids.add(e['edge_id'])
         roles = cross_semantics(e, s, t)
@@ -660,18 +797,102 @@ INVERSE = {'interprets':'interpreted_by','applies':'applied_by','reviews_validit
            'references':'referenced_by'}
 
 
+def new_judgments(nodes, known, existing_judgments):
+    """Use trusted projections, never caller assertions of uniqueness in a change."""
+    if not nodes:
+        return
+    eclis, celexes = set(), set()
+    for old in existing_judgments:
+        require(type(old) is dict and type(old['ecli']) is str and type(old['celex']) is str
+                and (old['ecli'] or old['celex']), 'judgment registry')
+        if old['ecli']:
+            eclis.add(old['ecli'].casefold())
+        if old['celex']:
+            celexes.add(old['celex'])
+    # Additional collision check for version-one callers with a text-only
+    # registry. Historical local IDs are not authoritative case identifiers.
+    locals_seen = {ref.split('/', 1)[-1] for ref in known}
+    if 'celex:32016R0679@oj:eng/case-BGH-VIZR10-24' in known:
+        eclis.add('ECLI:DE:BGH:2024:181124UVIZR10.24.0'.casefold())
+    for node in nodes:
+        info = node['decision']
+        require(node['id'] not in locals_seen and 'case-' + info['ecli'].replace(':', '-') not in locals_seen
+                and info['ecli'].casefold() not in eclis and info.get('celex') not in celexes,
+                'already registered: judgment')
+
+
+def german_judgment(node, info, day):
+    """Check supplied identifiers against one another, never mint a citation."""
+    court, docket = info['court'], info['docket']
+    require(court in ('BGH', 'BAG', 'BVerwG') and day.year >= 1949, 'German court')
+    require(node['id'] == 'judgment-' + info['ecli'], 'judgment ECLI')
+    prefix = f'ECLI:DE:{court}:{day.year}:{day:%d%m%y}'
+    url = info['official_url']
+    if court == 'BGH':
+        match = re.fullmatch(r'([IVX]{1,6}) ZR ([1-9][0-9]{0,4})/([0-9]{2})', docket)
+        require(match, 'BGH docket')
+        senate, number, year = match.groups()
+        route = re.fullmatch(
+            r'https://www\.bundesgerichtshof\.de/SharedDocs/Entscheidungen/DE/Zivilsenate/'
+            r'([IVX]+)_ZS/([0-9]{4})/([IVX]+)_ZR_+([1-9][0-9]*)-([0-9]{2})[A-Z]?\.pdf'
+            r'\?__blob=publicationFile&v=[1-9][0-9]*', url)
+        require(route and route.groups() == (senate, str(day.year), senate, number, year), 'official_url')
+        stem = f'U{senate}ZR{number}.{year}'
+    elif court == 'BAG':
+        match = re.fullmatch(r'([1-9][0-9]?) AZR ([1-9][0-9]{0,4})/([0-9]{2})', docket)
+        require(match, 'BAG docket')
+        senate, number, year = match.groups()
+        route = re.fullmatch(r'https://www\.bundesarbeitsgericht\.de/entscheidung/'
+                             r'([0-9]+)-azr-([0-9]+)-([0-9]{2})/', url)
+        require(route and route.groups() == match.groups(), 'official_url')
+        stem = f'.U.{senate}AZR{number}.{year}'
+    else:
+        match = re.fullmatch(r'([1-9][0-9]?) C ([1-9][0-9]{0,4})\.([0-9]{2})', docket)
+        require(match, 'BVerwG docket')
+        senate, number, year = match.groups()
+        route = re.fullmatch(r'https://www\.bverwg\.de/entscheidungen/pdf/'
+                             r'([0-9]{6}U[0-9]+C[0-9]+\.[0-9]{2}\.[0-9])\.pdf', url)
+        require(route and route[1] == info['ecli'].rsplit(':', 1)[-1], 'official_url')
+        stem = f'U{senate}C{number}.{year}'
+    require(re.fullmatch(re.escape(prefix + stem) + r'\.[0-9]', info['ecli']), 'German ECLI, date and docket')
+    return docket
+
+
 def judgment(node, seen, meta):
     info = node['decision']
-    fields(info, 'celex ecli court official_url source_sha256 verified_on decision_date holding '
-           'procedural_posture later_history notice', 'decision')
-    celex, ecli, court = info['celex'], info['ecli'], info['court']
-    require(node['type'] == 'judicial_decision' and court in ('C','T') and
-            re.fullmatch('6[0-9]{4}'+court+'J[0-9]{4}',celex) and node['id'] == 'judgment-'+celex, 'judgment CELEX')
-    require(ecli not in seen and re.fullmatch('ECLI:EU:'+court+':'+str(date(info['decision_date']).year)+':[0-9]+',ecli), 'ECLI')
-    seen.add(ecli)
-    require(date(info['decision_date']) <= date(info['verified_on']) <= date(meta['case_law_research']['cutoff_date']), 'decision dates')
-    lang = meta['akn4eu_frbr_language'].upper()
-    require(info['official_url'] == f'https://eur-lex.europa.eu/legal-content/{lang}/TXT/?uri=CELEX:{celex}', 'official_url')
+    german = info['ecli'].startswith('ECLI:DE:')
+    extended = german or 'docket' in info
+    fields(info, 'ecli court official_url source_sha256 verified_on decision_date holding '
+           'procedural_posture later_history notice' + ('' if german else ' celex') +
+           (' docket decision_type source_language analysis_language' if extended else ''), 'decision')
+    require(node['type'] == 'judicial_decision', 'judgment type')
+    day = date(info['decision_date'])
+    require(day <= date(info['verified_on']) <= date(meta['case_law_research']['cutoff_date']), 'decision dates')
+    lang = 'de' if german else meta['akn4eu_frbr_language']
+    if extended:
+        require(info['decision_type'] == 'judgment' and info['source_language'] == lang and
+                info['analysis_language'] == 'en', 'judgment type or language')
+    court, ecli = info['court'], info['ecli']
+    keys = {('ecli', ecli.casefold()), ('url', info['official_url']), ('source', info['source_sha256'])}
+    if german:
+        docket = german_judgment(node, info, day)
+        require(info['holding'] != node['text'], 'holding must be an English explanation')
+    else:
+        celex = info['celex']
+        require(court in ('C', 'T') and re.fullmatch('6[0-9]{4}'+court+'J[0-9]{4}', celex)
+                and (1952 if court == 'C' else 1989) <= int(celex[1:5]) <= day.year
+                and int(celex[-4:]) > 0 and node['id'] == 'judgment-'+celex, 'judgment CELEX')
+        require(re.fullmatch('ECLI:EU:'+court+':'+str(day.year)+':[1-9][0-9]*', ecli), 'ECLI')
+        require(info['official_url'] == f'https://eur-lex.europa.eu/legal-content/{lang.upper()}/TXT/?uri=CELEX:{celex}',
+                'official_url')
+        # The CELEX year is the filing year; the ECLI year is the decision year.
+        docket = f'{court}-{int(celex[-4:])}/{celex[3:5]}'
+        if extended:
+            require(re.fullmatch(court + r'[-‑]' + docket[2:] + r'(?: P| PPU)?', info['docket']), 'judgment docket')
+        keys.add(('celex', celex))
+    keys.add(('judgment', court, day, docket))
+    require(not seen.intersection(keys), 'duplicate judgment identity')
     check_sha(info['source_sha256'], 'judgment source_sha256')
     for k in ('holding','procedural_posture','later_history','notice'):
         prose(info[k], k)
+    seen.update(keys)
