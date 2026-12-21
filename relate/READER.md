@@ -1,6 +1,6 @@
 # Read one EU Law Graph release
 
-Use `bguenther557/eu-law-graph` for both `current.json` and release downloads. The `repo` field on a pre-rename manifest records the name at publication. The reader accepts only the three pinned historical manifests under that identity and always downloads from the current repository. Do not edit the manifest or rename `akn4eu.rl`. The file name and schema are stable interface identifiers.
+Use `bguenther557/eu-law-graph` for both `current.json` and release downloads. The `repo` field on a pre-rename manifest records the name at publication. The reader accepts only the three pinned historical manifests under that identity and always downloads from the current repository. Use the exact `name` from the verified manifest. New releases contain `eu-law-graph.rl`; the three historical manifests identify `akn4eu.rl`. Upgrade the reader before switching releases. Never edit a manifest or try a fallback asset.
 
 Use Python 3.12+ with `relate-db==1.7.0`. No server, credentials, Relate CLI or build tools are required. A compact edition is a normal `.rl` file. Treat `tag`, `release_id`, `asset_id`, `size` and `sha256` as edition-specific even when the reviewed `operation_id` and `logical_sha256` do not change. The graph records mappings, not official legal determinations. Check the cited official sources before relying on them.
 
@@ -28,13 +28,15 @@ with TemporaryDirectory() as work:
 
 ## Local CLI
 
+For the three original releases, use `akn4eu.rl` in place of `eu-law-graph.rl` below.
+
 ```sh
-python reader.py current.json akn4eu.rl coverage
-python reader.py current.json akn4eu.rl resolve_unit "$REF"
-python reader.py current.json akn4eu.rl neighbors "$REF" --status hint --offset 0 --limit 50
-python reader.py current.json akn4eu.rl explain "$REVISION_UID"
-python reader.py current.json akn4eu.rl case_law "$REF"
-python reader.py current.json akn4eu.rl changes_since "$PREVIOUS_LOGICAL_SHA256"
+python reader.py current.json eu-law-graph.rl coverage
+python reader.py current.json eu-law-graph.rl resolve_unit "$REF"
+python reader.py current.json eu-law-graph.rl neighbors "$REF" --status hint --offset 0 --limit 50
+python reader.py current.json eu-law-graph.rl explain "$REVISION_UID"
+python reader.py current.json eu-law-graph.rl case_law "$REF"
+python reader.py current.json eu-law-graph.rl changes_since "$PREVIOUS_LOGICAL_SHA256"
 ```
 
 - Use an exact expression-qualified reference. An unknown reference fails; it is not an empty result. Every successful operation returns JSON with `logical_sha256`.
