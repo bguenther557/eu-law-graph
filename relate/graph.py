@@ -1,4 +1,4 @@
-"""AKN4EU Relate ledger. All input identifiers are data, never Cypher syntax."""
+"""EU Law Graph Relate ledger. All input identifiers are data, never Cypher syntax."""
 from __future__ import annotations
 import collections, hashlib, json, math, os, re, sys, tempfile
 from pathlib import Path
@@ -33,6 +33,7 @@ def source(name,d,prefix='',suffix=''):
 
 def locked():
     b=Path(__file__).with_name('baseline.json').read_bytes();require(sha(b)==LOCK,'baseline lock drift'); a=parse(b)
+    # This is the original source identity in the sealed migration record, not a remote endpoint.
     require(a['commit']==BASE and a['repository']=='bguenther557/AKN4EU' and len(a['mappings'])==12,'invalid baseline');return a['mappings']
 
 def baseline(root):
