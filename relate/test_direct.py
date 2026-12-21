@@ -95,7 +95,7 @@ class Guard(unittest.TestCase):
             target = Path(td) / 'final.rl'
             g.save(G, target)
             data = target.read_bytes()
-            manifest = dict(schema=g.SCHEMA, engine=g.ENGINE, repo='bguenther557/AKN4EU',
+            manifest = dict(schema=g.SCHEMA, engine=g.ENGINE, repo='bguenther557/eu-law-graph',
                             tag='test-direct', release_id=1, asset_id=2, name='akn4eu.rl',
                             size=len(data), sha256=g.sha(data), logical_sha256=logical,
                             predecessor=None, operation_id=operation, qa_sha256='a' * 64,
