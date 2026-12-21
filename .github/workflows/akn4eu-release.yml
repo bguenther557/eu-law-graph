@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Reviewed operation digest
+        description: Reviewed batch operation digest
         type: string
         required: true
       expected:
@@ -52,18 +52,44 @@ jobs:
       - name: Require reviewed Node 24 actions and an eligible check for publication
         env:
           CHECK_TOKEN: ${{ github.token }}
-        run: python3 -I relate/action_guard.py
+        run: |
+          set -euo pipefail
+          python3 -I relate/action_guard.py
+          test ! -e base
+          test ! -L base
+      # Historical sources exist only for the locked migration replay tests.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bguenther557/eu-law-graph
+          ref: 8088ea1a49ba457d2cd384ad3d7b93f1623d9e6a
+          path: base/original
+          persist-credentials: false
+          fetch-depth: 1
+          show-progress: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*.md
       - name: Install hash-locked engine and exercise release gates
         run: |
           set -euo pipefail
+          RELATE_TOOLS="$(mktemp -d "$RUNNER_TEMP/akn-relate.XXXXXXXX")"
+          trap 'rm -rf -- "$RELATE_TOOLS" base/original' EXIT
+          test "$(git -C base/original rev-parse HEAD)" = '8088ea1a49ba457d2cd384ad3d7b93f1623d9e6a'
+          test -f base/original/cross-relations-mappings.md
           python3 -m venv "$RUNNER_TEMP/engine"
           source "$RUNNER_TEMP/engine/bin/activate"
           python -m pip install --only-binary=:all: --require-hashes --no-deps -r relate/requirements.lock
-          RELATE_TOOLS="$(mktemp -d "$RUNNER_TEMP/akn-relate.XXXXXXXX")"
-          trap 'rm -rf -- "$RELATE_TOOLS"' EXIT
           AKN_RELATE_CLI="$(timeout --kill-after=5s 180s python -I -B relate/build_tool.py "$RELATE_TOOLS")"
           export AKN_RELATE_CLI
-          python -m unittest discover -s relate -p 'test_*.py'
+          if ! python -m unittest discover -s relate -p 'test_*.py' >"$RELATE_TOOLS/tests.log" 2>&1; then
+            printf '%s\n' 'Release tests failed; replay privately with the pinned test fixture.' >&2
+            exit 1
+          fi
+          rm -rf -- base/original
+          rm -f -- "$RELATE_TOOLS/tests.log"
+          test ! -e base/original
+          test ! -L base/original
+          printf '%s\n' 'Release tests passed. Historical fixture removed.'
           python relate/release.py build . delivery
       - id: seal
         name: Bind delivery manifest before transfer
@@ -93,6 +119,7 @@ jobs:
           sparse-checkout: |
             relate
             requests
+            docs/releases
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: reviewed-${{ github.run_id }}-${{ github.run_attempt }}
@@ -114,6 +141,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -123,6 +151,7 @@ jobs:
           sparse-checkout: |
             relate
             requests
+            docs/releases
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: reviewed-${{ github.run_id }}-${{ github.run_attempt }}
