@@ -93,7 +93,7 @@ class Runtime(unittest.TestCase):
         env = dict(OP='a'*64, EXPECTED='1'*64, GITHUB_SHA='b'*40, CHECK_RUN='123', GITHUB_RUN_ID='124')
         data = dict(id=123, head_sha=env['GITHUB_SHA'], head_branch='main', event='workflow_dispatch',
                     actor={'login':'bguenther557'}, triggering_actor={'login':'bguenther557'},
-                    path=g.FLOW, display_title='AKN '+env['OP']+' · check', status='completed',
+                    path=g.FLOW, display_title='EU Law Graph '+env['OP']+' · check', status='completed',
                     conclusion='success', run_attempt=1, updated_at='2027-01-01T11:35:10Z')
         g.verify_check(data, env, now)
         for key, wrong in [('id',124),('head_sha','c'*40),('head_branch','dev'),('event','push'),
