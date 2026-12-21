@@ -8,9 +8,9 @@ The [trademark policy](./docs/TRADEMARK_POLICY.md) explains how to refer to the 
 
 ## Which file is current?
 
-**Only [current.json](./current.json) at a pinned `main` commit selects the operative graph.** Download `akn4eu.rl` from the exact release it names. Never select by date, by filename alone or by the GitHub “latest” shortcut. Each release includes `manifest.json`, `qa.json` and `changes.md`. The release manifest identifies the graph asset, byte length, SHA-256, logical graph digest, build commit, predecessor and reviewed operation. The Git source archive alone does not include that binary.
+**Only [current.json](./current.json) at a pinned `main` commit selects the operative graph.** Download the `.rl` file identified by its `name` field from that exact release. Never select by date, by filename alone or by the GitHub “latest” shortcut. Each release includes `manifest.json`, `qa.json` and `changes.md`. The release manifest identifies the graph asset, byte length, SHA-256, logical graph digest, build commit, predecessor and reviewed operation. The Git source archive alone does not include that binary.
 
-**Repository rename.** Use `bguenther557/eu-law-graph` for all downloads. Historical releases still record `bguenther557/AKN4EU` in their signed-off metadata. Use the current reader with the unmodified manifest. The filename `akn4eu.rl` and the `akn4eu/` schemas remain stable for compatibility. The rename changes no legal text or mapping.
+**Repository rename.** Use `bguenther557/eu-law-graph` for all downloads. Historical releases still record `bguenther557/AKN4EU` in their signed-off metadata. Use the current reader with the unmodified manifest. New releases use `eu-law-graph.rl`. The three earlier releases retain `akn4eu.rl`. Upgrade older readers that hard-code that filename. The `akn4eu/` schemas are unchanged. The rename changes no legal text or mapping.
 
 For read-only legal research, agents need only the native `.rl` file and a compatible reader after verifying the release. No archive extraction, Relate CLI or rebuild is required. A storage-only edition can have a new release tag, asset ID and file SHA-256 with the same legal operation ID and logical digest. Always use the tag and asset ID from the pinned manifest, not a tag guessed from the operation ID.
 
