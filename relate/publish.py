@@ -3,7 +3,7 @@ No writes to branches. Activation is an independent, verified pointer CAS.
 """
 import os,re,json,hashlib,urllib.request,urllib.error,sys
 from pathlib import Path
-REPO='bguenther557/AKN4EU'
+REPO='bguenther557/eu-law-graph'
 ASSETS=('akn4eu.rl','qa.json','changes.md')
 ROOT='https://api.github.com/repos/'+REPO
 
@@ -15,7 +15,7 @@ def fmt(x):return json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=
 def sha(b):return hashlib.sha256(b).hexdigest()
 
 def check_env(env):
-    need(env.get('GITHUB_ACTIONS')=='true' and env.get('GITHUB_REPOSITORY')==REPO and env.get('GITHUB_ACTOR')=='bguenther557' and env.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and env.get('GITHUB_REF')=='refs/heads/main' and re.fullmatch('[0-9a-f]{40}',env.get('GITHUB_SHA','')) and valid(env.get('OP')) and valid(env.get('EXPECTED')),'not admitted')
+    need(env.get('GITHUB_ACTIONS')=='true' and env.get('GITHUB_REPOSITORY')==REPO and env.get('GITHUB_REPOSITORY_ID')=='1312709195' and env.get('GITHUB_ACTOR')=='bguenther557' and env.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and env.get('GITHUB_REF')=='refs/heads/main' and re.fullmatch('[0-9a-f]{40}',env.get('GITHUB_SHA','')) and valid(env.get('OP')) and valid(env.get('EXPECTED')),'not admitted')
 
 def remaining(expected,assets):
     seen=set()
@@ -162,13 +162,13 @@ def main(verify_only=False):
         if len(group)<100:break
     else:raise ValueError('release inventory truncated')
     need(len(matches)<2,'ambiguous existing release')
-    body='AKN4EU '+op+'\n\nSee changes.md and qa.json. Only current.json identifies the active release.'
+    body='EU Law Graph '+op+'\n\nSee changes.md and qa.json. Only current.json identifies the active release.'
     if compact:
         body = 'Node.js 24 release workflow. The native graph requires no Node.js. No legal change.\n\n' + body
     if matches:
         rel=matches[0];need(rel['target_commitish']==commit,'conflicting draft or published tag')
     else:
-        rel=api('/releases','POST',dict(tag_name=tag,target_commitish=commit,name='AKN4EU · '+op[:12]+(' · compact 2' if compact else ''),body=body,draft=True,prerelease=False,make_latest='false',generate_release_notes=False))
+        rel=api('/releases','POST',dict(tag_name=tag,target_commitish=commit,name='EU Law Graph · '+op[:12]+(' · compact 2' if compact else ''),body=body,draft=True,prerelease=False,make_latest='false',generate_release_notes=False))
     rid=int(rel['id']);path='/releases/'+str(rid);need(rel['tag_name']==tag,'wrong tag')
     actual=api(path)['assets'];missing=remaining(meta,[a for a in actual if a['name']!='manifest.json'])
     for n in missing:
