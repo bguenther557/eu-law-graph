@@ -4,7 +4,7 @@ No writes to branches. Activation is an independent, verified pointer CAS.
 import os,re,json,hashlib,urllib.request,urllib.error,sys
 from pathlib import Path
 REPO='bguenther557/eu-law-graph'
-ASSETS=('akn4eu.rl','qa.json','changes.md')
+ASSETS=('eu-law-graph.rl','qa.json','changes.md')
 ROOT='https://api.github.com/repos/'+REPO
 
 def need(ok,msg):
@@ -44,28 +44,32 @@ def api(path,method='GET',obj=None,asset=None):
 
 # Physical edition only. The workflow input is NOT a legal operation ID.
 # SHA-256 of the domain separator followed by the exact original current.json.
-COMPACT_JOB = 'd0e692e605953b7a5a000e8ba00d7629c37336bbd533b8761733cb3760b70ed3'
-EDITION_SUFFIX = '-compact2'
+COMPACT_JOB = 'f1065e5dd47a6fa8831caa2ff3572426a2c310b2e3fa69028ffe09272df9d9ad'
+EDITION_SUFFIX = '-eu-law-graph'
 
 
 def compact_source(path):
     need(path.is_file() and not path.is_symlink(), 'missing edition source')
     data = path.read_bytes()
-    need(sha(b'akn4eu/node24-v1\n' + data) == COMPACT_JOB, 'stale edition source')
+    need(sha(b'eu-law-graph/asset-name-v1\n' + data) == COMPACT_JOB, 'stale edition source')
     return json.loads(data)
 
 
 def check_edition(old, candidate, review):
     # The reviewed operation, source, logical predecessor and legal QA stay intact.
     skip = {'release_id', 'asset_id', 'reviews'}
-    variable = {'size', 'sha256', 'tag', 'commit', 'assets'}
+    variable = {'name', 'repo', 'tag', 'commit', 'assets'}
+    need(sha(b'eu-law-graph/asset-name-v1\n' + (fmt(old)+'\n').encode()) == COMPACT_JOB, 'wrong source')
     need(set(candidate) == set(old) - skip and review == old['reviews'], 'edition fields')
     need(all(candidate[k] == old[k] for k in set(candidate) - variable), 'edition drift')
-    need(old['tag'] == 'akn-' + old['operation_id'] + '-compact1' and
+    need(old['tag'] == 'akn-' + old['operation_id'] + '-compact2' and
          candidate['tag'] == 'akn-' + old['operation_id'] + EDITION_SUFFIX and
+         candidate['repo'] == REPO and candidate['name'] == ASSETS[0] and
+         set(candidate['assets']) == set(ASSETS) and
          candidate['assets']['qa.json'] == old['assets']['qa.json'] and
-         0 < candidate['size'] <= 27_000_000 and old['size'] == 26_001_408 and
-         valid(candidate['sha256']) and candidate['commit'] != old['commit'], 'wrong edition')
+         candidate['assets'][ASSETS[0]] == old['assets']['akn4eu.rl'] and
+         re.fullmatch('[a-f0-9]{40}',candidate['commit']) and
+         candidate['commit'] != old['commit'], 'wrong edition')
 
 
 def fresh_head(commit):
@@ -85,7 +89,7 @@ def verify_delivery(out, expected):
         asset = out / n
         need(asset.is_file() and not asset.is_symlink() and asset.stat().st_size > 0, 'unsafe input')
         meta[n] = dict(sha256=sha(asset.read_bytes()), size=asset.stat().st_size)
-    need(meta == p['assets'] and meta['akn4eu.rl'] == dict(size=p['size'], sha256=p['sha256'])
+    need(meta == p['assets'] and meta['eu-law-graph.rl'] == dict(size=p['size'], sha256=p['sha256'])
          and p['qa_sha256'] == meta['qa.json']['sha256'], 'delivery drift')
     return p
 
@@ -142,7 +146,7 @@ def main(verify_only=False):
     p = verify_delivery(out, os.environ.get('CANDIDATE_SHA256'))
     review = json.loads((Path('requests')/op/'review.json').read_bytes())
     admit(p, review)
-    need(p['commit']==commit and p['operation_id']==op and p['logical_sha256']==os.environ['EXPECTED'] and p['tag']==tag and p['repo']==REPO and p['name']=='akn4eu.rl' and p['engine']=='1.7.0' and p['schema']=='akn4eu/relate@1','wrong release')
+    need(p['commit']==commit and p['operation_id']==op and p['logical_sha256']==os.environ['EXPECTED'] and p['tag']==tag and p['repo']==REPO and p['name']=='eu-law-graph.rl' and p['engine']=='1.7.0' and p['schema']=='akn4eu/relate@1','wrong release')
     if compact:
         check_edition(old, p, review)
     else:
@@ -164,17 +168,17 @@ def main(verify_only=False):
     need(len(matches)<2,'ambiguous existing release')
     body='EU Law Graph '+op+'\n\nSee changes.md and qa.json. Only current.json identifies the active release.'
     if compact:
-        body = 'Node.js 24 release workflow. The native graph requires no Node.js. No legal change.\n\n' + body
+        body = 'Download eu-law-graph.rl with the updated reader. The database is byte-for-byte identical to the compact2 release; legal content and review evidence are unchanged.\n\n' + body
     if matches:
         rel=matches[0];need(rel['target_commitish']==commit,'conflicting draft or published tag')
     else:
-        rel=api('/releases','POST',dict(tag_name=tag,target_commitish=commit,name='EU Law Graph · '+op[:12]+(' · compact 2' if compact else ''),body=body,draft=True,prerelease=False,make_latest='false',generate_release_notes=False))
+        rel=api('/releases','POST',dict(tag_name=tag,target_commitish=commit,name='EU Law Graph · '+op[:12]+(' · eu-law-graph.rl' if compact else ''),body=body,draft=True,prerelease=False,make_latest='false',generate_release_notes=False))
     rid=int(rel['id']);path='/releases/'+str(rid);need(rel['tag_name']==tag,'wrong tag')
     actual=api(path)['assets'];missing=remaining(meta,[a for a in actual if a['name']!='manifest.json'])
     for n in missing:
         need(rel['draft'],'published asset missing');api(path+'/assets','POST',asset=out/n)
     actual=api(path)['assets'];need(not remaining(meta,[a for a in actual if a['name']!='manifest.json']),'incomplete draft')
-    p.update(release_id=rid,asset_id=next(x['id'] for x in actual if x['name']=='akn4eu.rl'),reviews=review)
+    p.update(release_id=rid,asset_id=next(x['id'] for x in actual if x['name']=='eu-law-graph.rl'),reviews=review)
     b=(fmt(p)+'\n').encode();(out/'manifest.json').write_bytes(b);meta['manifest.json']={'size':len(b),'sha256':sha(b)}
     for n in remaining(meta,actual):
         need(rel['draft'] and n=='manifest.json','draft incomplete');api(path+'/assets','POST',asset=out/n)
