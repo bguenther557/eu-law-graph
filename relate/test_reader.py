@@ -28,7 +28,7 @@ def insert(db, label, **data):
 
 
 def asset_manifest(path):
-    return dict(schema='akn4eu/relate@1', engine='1.7.0', repo='bguenther557/AKN4EU',
+    return dict(schema='akn4eu/relate@1', engine='1.7.0', repo='bguenther557/eu-law-graph',
                 tag='release-1', release_id=11, asset_id=12, name='akn4eu.rl',
                 size=path.stat().st_size, sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
                 logical_sha256=LOGICAL, predecessor=None, operation_id=OP,
@@ -354,7 +354,7 @@ class Downloads(Fixture):
         self.assertEqual(old.read_bytes(), b'old partial download')
         self.assertEqual([x.args[0] for x in self.https.call_args_list], ['api.github.com', CDN])
         first, follow = self.https.return_value.request.call_args_list
-        self.assertEqual(first.args[:2], ('GET', '/repos/bguenther557/AKN4EU/releases/assets/12'))
+        self.assertEqual(first.args[:2], ('GET', '/repos/bguenther557/eu-law-graph/releases/assets/12'))
         self.assertEqual(follow.args[:2], ('GET', DOWNLOAD_PATH))
         for call in (first, follow):
             headers = {k.lower():v for k,v in call.kwargs['headers'].items()}
