@@ -96,9 +96,11 @@ class Guard(unittest.TestCase):
             g.save(G, target)
             data = target.read_bytes()
             manifest = dict(schema=g.SCHEMA, engine=g.ENGINE, repo='bguenther557/eu-law-graph',
-                            tag='test-direct', release_id=1, asset_id=2, name='akn4eu.rl',
+                            tag='test-direct', release_id=1, asset_id=2, name='eu-law-graph.rl',
                             size=len(data), sha256=g.sha(data), logical_sha256=logical,
                             predecessor=None, operation_id=operation, qa_sha256='a' * 64,
+                            assets={'eu-law-graph.rl':dict(size=len(data),sha256=g.sha(data)),
+                                    'qa.json':dict(sha256='a'*64,size=1),'changes.md':dict(sha256='c'*64,size=1)},
                             commit='b' * 40)
             with patch.dict(os.environ, {'AKN_RELATE_CLI': ''}), patch('subprocess.run', side_effect=AssertionError('unexpected CLI')):
                 with Reader(target, manifest):
