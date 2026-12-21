@@ -13,10 +13,10 @@ class Edition(unittest.TestCase):
         self.assertTrue(hasattr(publish, 'compact_source'), 'no physical reissue guard')
         pointer = Path(__file__).resolve().parents[1] / 'current.json'
         data = pointer.read_bytes()
-        if g.sha(data) == 'a51b736212ac7f588cc25beedb79e111ea1adefd5ba65f63ea170b7b7c66b114':
+        if g.sha(data) == '71c9079e91d7be31a7952f1218eb56a732070b3c07a627771b4648fe6b10dc55':
             original = publish.compact_source(pointer)
             self.assertEqual(original['operation_id'], release.INITIAL)
-            self.assertEqual(original['release_id'], 490279413)
+            self.assertEqual(original['release_id'], 490345629)
         else:
             with self.assertRaises(ValueError):
                 publish.compact_source(pointer)
@@ -31,13 +31,18 @@ class Edition(unittest.TestCase):
 
     def test_exact_physical_scope(self):
         self.assertTrue(hasattr(publish, 'check_edition'), 'no identity gate')
-        old = dict(operation_id='a' * 64, predecessor=None, document_key='baseline',
-                   logical_sha256='c' * 64, request_sha256='d' * 64, tag='akn-'+'a'*64+'-compact1',
-                   source_sha256='d' * 64, size=26001408, commit='e' * 40, sha256='8' * 64,
-                   release_id=10, asset_id=11, reviews={'status':'pass'},
-                   assets={'qa.json': {'sha256':'f'*64, 'size':12}})
+        import json
+        pointer = Path(__file__).resolve().parents[1] / 'current.json'
+        if g.sha(pointer.read_bytes()) != '71c9079e91d7be31a7952f1218eb56a732070b3c07a627771b4648fe6b10dc55':
+            with self.assertRaises(ValueError):
+                publish.compact_source(pointer)
+            return
+        old = json.loads(pointer.read_bytes())
         new = {k:v for k,v in old.items() if k not in ('release_id','asset_id','reviews')}
-        new.update(tag='akn-'+'a'*64+'-compact2', size=26001408, sha256='1'*64, commit='b'*40)
+        inv = old['assets'].copy()
+        inv['eu-law-graph.rl'] = inv.pop('akn4eu.rl')
+        new.update(tag='akn-'+old['operation_id']+'-eu-law-graph', name='eu-law-graph.rl',
+                   assets=inv, repo=publish.REPO, commit='b'*40)
         publish.check_edition(old, new, old['reviews'])
         for k, v in [('predecessor',old['logical_sha256']), ('operation_id','f'*64),
                      ('logical_sha256','e'*64), ('source_sha256','2'*64), ('tag',old['tag']),
@@ -72,8 +77,8 @@ class Edition(unittest.TestCase):
                 publish.fresh_head('2'*40)
 
     def test_partial_upload_requires_same_file_bytes(self):
-        expected = {'akn4eu.rl':{'sha256':'a'*64,'size':9911},'qa.json':{'sha256':'b'*64,'size':13}}
-        row = dict(name='akn4eu.rl',size=9911,digest='sha256:'+'a'*64,state='uploaded')
+        expected = {'eu-law-graph.rl':{'sha256':'a'*64,'size':9911},'qa.json':{'sha256':'b'*64,'size':13}}
+        row = dict(name='eu-law-graph.rl',size=9911,digest='sha256:'+'a'*64,state='uploaded')
         self.assertEqual(publish.remaining(expected,[row]), ['qa.json'])
         with self.assertRaises(ValueError):
             publish.remaining(expected,[dict(row,digest='sha256:'+'c'*64)])
