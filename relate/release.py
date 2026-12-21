@@ -74,6 +74,103 @@ def verify_closed(path, expected):
         check_overhead(path.stat().st_size, check.stat().st_size)
 
 
+def _delivery_screen(protected):
+    """Look for transport locators and supplied literals, not arbitrary URLs in citations."""
+    import graph as g
+    import html, unicodedata
+    from urllib.parse import unquote
+    require(isinstance(protected, (tuple, list, set, frozenset))
+            and all(type(s) is str and s for s in protected), 'invalid protected inventory')
+    tokens = tuple(unicodedata.normalize('NFKC', s) for s in protected)
+    local = re.compile(r'~[/\\]\.[a-z][\w-]{2}|\.config[/\\]|\$(?:home|userprofile|appdata)\b[/\\]'
+                       r'|file://|[/\\](?:home|users|root)[/\\]'
+                       r'|gh[ousr]_[a-z0-9]{20}|-----begin [a-z ]*private key|\bbearer\s+[a-z0-9._~-]{16}')
+    escape = re.compile(r'\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[/\\])')
+
+    def screen(value):
+        if isinstance(value, dict):
+            for k, v in value.items():
+                screen(k)
+                screen(v)
+        elif isinstance(value, (tuple, list)):
+            for v in value:
+                screen(v)
+        elif isinstance(value, (bytes, str)):
+            binary = isinstance(value, bytes)
+            if binary:
+                require(not any(t.encode() in value for t in protected), 'unsafe delivery content')
+                value = value.decode('utf-8', 'replace').replace('\0', '')
+            for _ in range(6):
+                text = unicodedata.normalize('NFKC', value)
+                require(not g.PRIVATE.search(text) and not local.search(text.lower())
+                        and (binary or ('~/' not in text and '~\\' not in text))
+                        and not any(t in text for t in tokens), 'unsafe delivery content')
+                if binary:
+                    break
+                decoded = unquote(text) if '%' in text else text
+                if '&' in decoded:
+                    decoded = html.unescape(decoded)
+                if '\\' in decoded:
+                    decoded = escape.sub(lambda m: m[1] if len(m[1]) == 1 else chr(int(m[1][1:], 16)), decoded)
+                if decoded == text:
+                    break
+                value = decoded
+            else:
+                raise ValueError('excessive delivery encoding')
+    return screen
+
+
+def check_delivery(path, expected, binding, *, protected=()):
+    """Check a closed file against its own inventory and a separate reviewed digest.
+
+    Callers can add exact protected literals without serializing them in the receipt.
+    """
+    import graph as g
+    import reader
+    path = Path(path)
+    op, previous = binding['operation_id'], binding['predecessor']
+    require(valid(expected) and binding['logical_sha256'] == expected and valid(op)
+            and (previous is None or valid(previous)) and valid(binding['sha256'])
+            and type(binding['size']) is int and binding['size'] > 0, 'delivery identity')
+    stamp = reader._verify_file(path, binding)
+    screen = _delivery_screen(protected)
+    raw = path.read_bytes()
+    require(len(raw) == binding['size'] and sha(raw) == binding['sha256'], 'delivery bytes changed')
+    screen(raw)
+    del raw
+    graph = g.open_graph(path)  # recomputes the fingerprint; Release itself is excluded
+    require(graph.nodes['release'] == ('Release', dict(uid='release', schema=SCHEMA, engine=ENGINE,
+            logical_sha256=expected, operation_id=op, predecessor=previous or '')), 'delivery graph drift')
+    screen(graph.nodes)
+    screen(graph.edges)
+    wrappers = {Path(p['json']).name: p for label, p in graph.nodes.values() if label == 'SourceArtifact'}
+    nodes, edges = len(graph.nodes), len(graph.edges)
+    del graph
+    files = {}
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / 'export'
+        g.export(path, out)  # public reconstruction only
+        for f in out.iterdir():
+            screen(f.name)
+            require(f.is_file() and not f.is_symlink() and f.suffix in ('.json', '.jsonl'), 'unexpected export')
+            data = f.read_bytes()
+            files[f.name] = sha(data)
+            if f.name in wrappers:
+                desc = wrappers[f.name]
+                screen(desc['prefix'] + data.decode() + desc['suffix'])
+            if f.suffix == '.jsonl':
+                for line in data.splitlines():
+                    screen(parse(line))
+            else:
+                screen(parse(data))
+    require(wrappers and wrappers.keys() <= files.keys() and
+            {'assertions.jsonl', 'dispositions.jsonl', 'inventory.json'} <= files.keys(), 'missing export')
+    require(reader._verify_file(path, binding) == stamp, 'delivery changed during inspection')
+    return dict(size=binding['size'], sha256=binding['sha256'], logical_sha256=expected, operation_id=op,
+                nodes=nodes, relationships=edges, wrappers=len(wrappers), exports=len(files),
+                exports_sha256=digest(files))
+
+
 def assemble(G,out,op,previous,request_sha,commit,expected,*,edition=None,source_file=None,batch_fields=None,notes=None):
     import graph as g
     fp=G.fingerprint();require(valid(expected) and expected==fp==G.nodes['release'][1]['logical_sha256'] and G.nodes['release'][1]['operation_id']==op,'not the reviewed graph')
@@ -133,7 +230,16 @@ def assemble(G,out,op,previous,request_sha,commit,expected,*,edition=None,source
     if edition is not None:
         p['tag'] = 'akn-' + op + publish.EDITION_SUFFIX
         publish.check_edition(edition, p, edition['reviews'])
-    (out/'candidate.json').write_text(enc(p)+'\n',encoding='utf-8');return p
+    receipt = check_delivery(db, expected, p)
+    require(all(receipt[k] == p[k] for k in ('size', 'sha256', 'logical_sha256', 'operation_id')),
+            'delivery receipt mismatch')
+    screen = _delivery_screen(())
+    screen((p, parse((out/'qa.json').read_bytes()), (out/'changes.md').read_bytes().decode()))
+    candidate = (enc(p) + '\n').encode()
+    (out/'candidate.json').write_bytes(candidate)
+    publish.verify_delivery(out, sha(candidate))
+    print('Delivery checked:', enc(receipt))
+    return p
 
 def first(root):
     import graph as g
