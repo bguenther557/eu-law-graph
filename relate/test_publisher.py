@@ -5,7 +5,7 @@ class PublicBoundary(unittest.TestCase):
   self.assertIsNotNone(importlib.util.find_spec('publish'),'protected publisher missing')
   import publish
   with self.assertRaises(ValueError):publish.check_env({})
-  with self.assertRaises(ValueError):publish.check_env(dict(GITHUB_REPOSITORY='bguenther557/AKN4EU',GITHUB_ACTOR='outsider',GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_REF='refs/heads/main'))
+  with self.assertRaises(ValueError):publish.check_env(dict(GITHUB_REPOSITORY='bguenther557/eu-law-graph',GITHUB_ACTOR='outsider',GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_REF='refs/heads/main'))
  def test_upload_recovery(self):
   self.assertIsNotNone(importlib.util.find_spec('publish'),'upload recovery missing')
   import publish
