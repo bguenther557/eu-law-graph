@@ -1,0 +1,129 @@
+"""One read, a growing pair registry and one seal. Never publish an intermediate state."""
+from pathlib import Path
+import re
+import delta, graph as g, successor, versioning as v, public_view
+
+CHECKS='official_sources rights attribution language privacy complete_inventory instrument_reviews case_law impact samples both_directions footnotes implicit terminological omissions rejected zero_pairs inherited_gaps revision_lineage projections duplicate_check version notes'.split()
+FIELDS='schema operation_id predecessor parent_manifest_sha256 run_id lane changes revisions qa document_key source_sha256 date notes version issues'
+DISCLAIMER='The .rl file and all other repository content are AI-generated.'
+
+def subject(r):return delta.digest(r,'operation_id','qa')
+def documents(r):return [{k:c[k] for k in ('document_key','source_sha256')} for c in r['changes']]
+def notes_path(r):return 'docs/releases/'+r['date']+'-v'+r['version']+'.md'
+
+def admissions(changes,revs):
+    cases=[n['decision']['ecli'] for c in changes for n in c['instrument']['case_law']]
+    cases.extend(x['issue_key'] for x in revs if x['action']=='judgment')
+    g.require(len(set(cases))==len(cases),'duplicate judgment in order')
+    notices={x['sources'][1]['celex'] for x in revs if x['action']=='corrigendum'}
+    return len(changes)+len(cases)+len(notices)
+
+def initial_scope(key):
+    return key.startswith(('celex:3','celex:5')) or key in delta.FINAL_GUIDANCE
+
+def revision_scopes(rows):
+    keys=[x['issue_key'] for x in rows];g.require(len(set(keys))==len(keys),'duplicate revision')
+    owners={key:key for key in keys};notices={};impacts={}
+    for row in rows:
+        if row['action'] not in ('source_correction','corrigendum'):continue
+        key=row['issue_key'];proposal=row['proposal']
+        if row['action']=='corrigendum':
+            code=row['sources'][1]['celex'];doc=row['prior']['uid'].split('/')[0]
+            identity=(doc,code,proposal['before'],proposal['after'])
+            owners[key]=notices.setdefault(identity,key)
+        for item in proposal['incident']:impacts.setdefault(item['uid'],owners[key])
+    for row in rows:
+        if row['action'] in ('replace','withdraw'):
+            key=row['issue_key'];owners[key]=impacts.get(row['prior']['uid'],key)
+        if row['action']=='densify':
+            # A new link that relies on a changed passage belongs to that
+            # correction. Mere adjacency to a corrected article is not enough.
+            changed={owners[text['issue_key']] for text in rows
+                     if text['action'] in ('source_correction','corrigendum')
+                     for a in (row.get('proposal') or {}).get('evidence',[])
+                     if a['canonical_ref']==text['prior']['uid'] and a['quote']
+                     and a['quote'] not in text['proposal']['before']
+                     and (a['quote'] in text['proposal']['after'] or text['proposal']['after'] in a['quote'])}
+            if len(changed)==1:owners[row['issue_key']]=next(iter(changed))
+    return owners
+
+def validate(r,m):
+    delta.fields(r,FIELDS,'batch');g.require(r['schema']=='akn4eu/batch@1','batch schema')
+    for key in ('operation_id','run_id','source_sha256','predecessor','parent_manifest_sha256'):delta.check_sha(r[key],key)
+    g.require(r['operation_id']==delta.digest(r,'operation_id') and r['document_key']=='batch:'+r['run_id'],'batch identity')
+    g.require(m['logical_sha256']==r['predecessor'] and g.sha(g.enc(m)+'\n')==r['parent_manifest_sha256'],'stale active edition')
+    changes=delta.array(r['changes'],'instruments');revs=delta.array(r['revisions'],'revisions');lane=r['lane']
+    g.require(lane in ('special','weekly','night') and (changes or revs),'empty or unknown run')
+    if lane=='special':g.require(len(changes)==5 and not any(c['instrument']['case_law'] for c in changes) and not any(x['action']=='judgment' for x in revs) and r['parent_manifest_sha256']==v.BASE_MANIFEST,'one initial set of five')
+    elif lane=='weekly':g.require(admissions(changes,revs)<=5,'weekly intake exceeded')
+    else:g.require(changes and not revs,'nightly scope')
+    g.require(all(x['as_of']<=r['date'] for x in revs),'revision postdates batch')
+    g.require(g.digest([x['source_sha256'] for x in changes])==r['source_sha256'],'source set')
+    keys=[x['document_key'] for x in changes];subjects=keys+list(revision_scopes(revs).values())
+    g.require(len(keys)==len(set(keys)) and len({c['source_sha256'] for c in changes})==len(keys),'duplicate document')
+    issues=r['issues'];g.require(type(issues)==dict and set(issues)==set(subjects) and all(type(n) is int and n>0 for n in issues.values()) and len(set(issues.values()))==len(issues),'issue scope')
+    delta.date(r['date']);g.require(v.SEMVER.fullmatch(r['version']),'version format')
+    note=delta.prose(r['notes'],'missing notes');delta.public_json(note)
+    g.require(note.startswith('# ') and 'v'+r['version'] in note.splitlines()[0] and '\n## TL;DR\n' in note and DISCLAIMER in note and note.endswith('\n'),'English release note contract')
+    g.require(set(re.findall(r'(?<!\w)#([1-9]\d*)\b',note))==set(map(str,issues.values())),'release note issues')
+    delta.fields(r['qa'],'aggregate','joint review');reports=delta.array(r['qa']['aggregate'],'joint review')
+    g.require(len(reports)==2,'two corpus reviews required');who={c['qa']['author'] for c in changes};prev=None;target=subject(r)
+    for i,report in enumerate(reports,1):
+        delta.fields(report,'round reviewer subject_sha256 previous_sha256 outcome checks report','joint report')
+        delta.public_json(report);actor=report['reviewer'];delta.prose(report['report'],'empty report')
+        g.require(re.fullmatch('[a-z][a-z0-9-]{1,63}',actor) and actor not in who,'joint reviewer conflict');who.add(actor)
+        g.require(type(report['round']) is int and report['round']==i and report['subject_sha256']==target and report['previous_sha256']==prev and report['outcome']=='pass' and report['checks']==dict.fromkeys(CHECKS,'pass'),'joint review mismatch')
+        prev=g.digest(report)
+
+def check_unique(G):
+    identities={};judgments=set();sources=set()
+    for l,p in G.nodes.values():
+        if l=='JudicialDecision':
+            for k in ('ecli','celex'):
+                if p.get(k):
+                    key=k,p[k].upper();g.require(key not in judgments,'duplicate judgment');judgments.add(key)
+        if l=='SourceManifestation' and p.get('sha256'):sources.add(p['sha256'].removeprefix('sha256:'))
+    for doc in successor.registered(G):
+        work=delta.work(doc);identities.setdefault(work,set()).add(doc)
+    return identities,judgments,sources
+
+def fold(G,r,m):
+    old=G.nodes['release'][1];op=r['operation_id'];prev=r['predecessor']
+    g.require(old['operation_id']==m['operation_id'] and old['logical_sha256']==prev and not successor.contains(G,op),'replay or drift')
+    for l,p in G.nodes.values():
+        if l=='Change':g.require(g.parse(p['details']).get('run_id')!=r['run_id'],'run already released')
+    version,level,contract=v.policy(G,m);before=v.inventory(G)
+    g.require(G.fingerprint()==prev,'changed predecessor')
+    del G.nodes['release']
+    if r['revisions']:
+        import revisions
+        edits=[x for x in r['revisions'] if x['action']!='judgment']
+        cases=[x for x in r['revisions'] if x['action']=='judgment']
+        revisions.apply(G,edits,op)
+    if r['revisions'] and cases:
+        import judgments
+        judgments.apply(G,cases,op,prev)
+    public_view.apply(G)
+    members=[];identities,judgments,sources=check_unique(G)
+    for c in r['changes']:
+        key=c['document_key'];work=delta.work(key)
+        g.require(key.endswith(':eng') and work not in identities and c['source_sha256'] not in sources,'duplicate work, edition or language')
+        g.require(not (key.startswith('celex:52026XC06013@') and delta.LEGACY_GUIDE in successor.registered(G)),'known parallel publication')
+        g.require(c['instrument']['metadata']['publication_date']<=r['date'],'unpublished expression')
+        meta=c['instrument']['metadata']
+        g.require(meta['case_law_research']['cutoff_date']<=r['date'] and all(x['verified_on']<=r['date'] for x in meta['source_attributions']['records']),'source verified after batch date')
+        if r['lane']=='special':g.require(initial_scope(key),'initial scope')
+        members.append(dict(successor.append(G,c,prev),operation_id=c['operation_id']))
+        identities,judgments,sources=check_unique(G)
+    after=v.inventory(G);delta_stats=v.measure(before,after,version,level)
+    g.require(r['version']==delta_stats['version'],'incorrect release version: expected '+delta_stats['version'])
+    g.require(not any(l=='LegalUnit' and p['type']=='judicial_decision' and not p['ecli'] for l,p in G.nodes.values()),'judicial identity')
+    details={k:r[k] for k in ('document_key','source_sha256','parent_manifest_sha256','version','date','run_id','issues','notes','qa','lane')}
+    details.update(ontology=contract,documents=documents(r),members=members,delta=delta_stats,request_sha256=g.digest(r),
+        revision_order=[x['issue_key'] for x in r['revisions']],revision_scopes=revision_scopes(r['revisions']),revisions_sha256=g.digest(r['revisions']),artifact=op,summary=r['notes'].split('## TL;DR\n',1)[1].strip().split('\n\n',1)[0])
+    g.seal(G,op,prev,details);return G
+
+def extend(path,req,manifest):
+    r=g.parse(g.enc(req));validate(r,manifest)
+    g.require(g.sha(Path(path).read_bytes())==manifest['sha256'],'predecessor bytes')
+    return fold(g.open_graph(path),r,manifest)
