@@ -4,9 +4,12 @@
 
 ## Which event to use
 
+Each review decides whether the proposed change is fit for its stated use. A recommendation that does not affect accuracy, provenance, permission, integrity or safe delivery can be tracked separately. Do not convert a failed review into a pass. Before freezing an order, exclude an unsupported correction with all its dependent edits and reassess the retained set. Stop if the effect cannot be isolated. Both individual reviews and both reviews of the final batch remain necessary.
+
 | Action | `prior` | `proposal` | What changes |
 |---|---|---|---|
 | `source_correction` | Unit | Text splice | Fix a transcription against the **same** original OJ. A mistranscribed enabling citation is a mapping error, not a later official notice. |
+| `locator_correction` | Unit | Locator overlay | Correct only one of the two supported pinpoint fields. Preserve the wording, source occurrence and hierarchy. |
 | `corrigendum` | Unit | Text splice | Apply the exact instruction in a **later**, language-matched OJ corrigendum to an original passage. Keep the original reading. This is a derived view, not an official consolidation. |
 | `replace` | Assertion | Complete new relation | Retire the earlier confirmed assertion or hint and replace it. A rationale-only change is still a new revision. |
 | `withdraw` | Assertion | `null` | Retire the assertion without a replacement. Preserve its wording, evidence and earlier reviews. |
@@ -49,6 +52,18 @@ Each row has `schema`, `predecessor`, `action`, `prior`, `proposal`, `sources`, 
 For **other** CELEX identifiers use the exact English EUR-Lex `TXT/`, `TXT/HTML/` or `TXT/PDF/` URL with `?uri=CELEX:` and the witnessed CELEX. For originals already listed in `delta.XHTML`, the exact English CELLAR item with the listed file digest is also supported. No domain-wide permission follows. The adapter does not fetch files: independently verify every raw witness, including each notice, and compare its bytes and identity to the submitted bindings. A matching file digest does not authenticate a quotation supplied by a caller.
 
 Verify the identified work, expression, language, publication date, legal locator and complete passage against the authentic source. For each notice, check the exact corrected provision and temporal consequence, not only the common act number. A literal substring match alone cannot establish that the correct article or language was selected. If consent, source bytes, structure, legal effect, independent reviews or privacy checks cannot be verified, hold the item.
+
+### Correcting a pinpoint or parallel transcription
+
+For `locator_correction`, the proposal contains `field`, `before`, `after`, `incident` and `application`, with no character offset. The witness quotes the unchanged full unit. In Regulation (EU) 2024/1689, Article 41(1)(a)(iii) belongs under (a); do not infer a new unit or containment edge. The sole Annex to Implementing Regulation (EU) 2024/2690 is unnumbered. For point 10.3, use `ANNEX`, not `ANNEX I`, as the `annex_header_ref`. The first citation, second citation and recital (28) have separate source occurrences.
+
+For Implementing Regulation (EU) 2025/2392, Annex II, point 3, keep both renderings and their own prior spans. Restore `AVA_VAN.4` and remove the stray underscore following “silicon”. The registered description does not include the alternative rendering’s category heading. Apply the two corrections together with the replacement of the confirmed link from recital (8). Do not promote the two hints. The replacement belongs to the registered transcription.
+
+### Attribution and reuse
+
+© European Union. English Official Journal texts and corrigenda: [EUR-Lex and the Publications Office of the European Union](https://eur-lex.europa.eu/content/legal-notice/legal-notice.html?locale=en). The six links above identify the Commission acts on incident reporting and cybersecurity, the European Parliament and Council’s Cyber Resilience Act and the three correcting notices. The other pinned English publications are the European Parliament and Council’s [Regulation (EU) 2024/1689](https://publications.europa.eu/resource/cellar/dc8116a1-3fe6-11ef-865a-01aa75ed71a1.0006.03/DOC_1) (12 July 2024) and Commission [Implementing Regulation (EU) 2025/2392](https://publications.europa.eu/resource/cellar/2d4a6388-ce5f-11f0-8da2-01aa75ed71a1.0006.03/DOC_1) (1 December 2025). For these two, `revisions._ERRATA_XHTML` fixes the original item and byte digest for the stated corrections only.
+
+Commission-owned wording where applicable: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), subject to special notices and exceptions. Extracts are reflowed. Corrected pinpoints, splices and analysis are unofficial and do not constitute an official consolidation. No EU endorsement or Commission liability for this reuse. No transfer of third-party rights, including rights in referenced standards. Retain the applicable attribution, links, limitations and identification of changes with any stand-alone extract.
 
 ### Text splices
 
