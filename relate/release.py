@@ -1,6 +1,8 @@
 """Pure release transactions. No credentials; the active manifest is outside the graph."""
 from pathlib import Path
-import base64, json, os, re, sys, tempfile
+import base64, os, re, sys, tempfile
+import publish
+from publish import join_request
 from graph import enc,sha,parse,require,digest,SCHEMA,ENGINE,BASE,LOCK
 REPO='bguenther557/eu-law-graph'
 INITIAL=digest(['baseline',BASE,LOCK,SCHEMA]);NAMES=['eu-law-graph.rl','qa.json','changes.md']
@@ -13,22 +15,27 @@ def split_request(req,chunk=320000):
     meta={'operation_id':op,'size':len(b),'sha256':sha(b),'parts':[sha(x) for x in parts.values()]}
     parts[folder+'complete.json']=(enc(meta)+'\n').encode();return parts
 
-def join_request(root,op):
-    require(valid(op),'unsafe operation');root=Path(root);p=root/'requests'/op
-    require(not (root/'requests').is_symlink() and not p.is_symlink() and not (p/'complete.json').is_symlink(),'unsafe path')
-    m=parse((p/'complete.json').read_bytes());require(set(m)=={'operation_id','size','sha256','parts'} and m['operation_id']==op and type(m['size'])==int and 0<m['size']<=64000000 and 0<len(m['parts'])<=500,'bad request manifest')
-    want={'%05d.txt'%i for i in range(len(m['parts']))}|{'complete.json'};require({f.name for f in p.iterdir()} in (want,want|{'review.json'}) and not (p/'review.json').is_symlink(),'request inventory')
-    data=bytearray()
-    for i,h in enumerate(m['parts']):
-        part=p/('%05d.txt'%i);require(not part.is_symlink() and part.is_file() and part.stat().st_size<=500000,'part path');b=part.read_bytes();require(sha(b)==h,'part hash');data.extend(base64.b64decode(b.rstrip(b'\n'),validate=True))
-    b=bytes(data);require(len(b)==m['size'] and sha(b)==m['sha256'],'request hash');req=parse(b);require(req['operation_id']==op and enc(req).encode()==b,'request identity');return req
-
-def transition(current,candidate):
-    require(valid(candidate['operation_id']) and valid(candidate['request_sha256']) and valid(candidate['logical_sha256']),'missing identity')
-    if current is None:require(candidate['predecessor'] is None,'no predecessor');return 'advance'
-    if current.get('operation_id')==candidate['operation_id']:
-        require(all(current[k]==candidate[k] for k in ('request_sha256','logical_sha256','predecessor')),'operation conflict');return 'replay'
-    require(valid(current['logical_sha256']) and current['logical_sha256']==candidate['predecessor'] and current['logical_sha256']!=candidate['logical_sha256'],'stale predecessor');return 'advance'
+def transition(current, candidate):
+    require(all(valid(candidate.get(k)) for k in ('operation_id','request_sha256','logical_sha256')),
+            'missing identity')
+    if current is None:
+        require(candidate['predecessor'] is None and 'version' not in candidate, 'no predecessor')
+        return 'advance'
+    if current.get('operation_id') == candidate['operation_id']:
+        keys = {'request_sha256', 'logical_sha256', 'predecessor'}
+        if 'version' in current or 'version' in candidate:
+            keys.update(('version','tag','parent_manifest_sha256','date','run_id','documents',
+                         'document_key','source_sha256'))
+        require(all(k in current and current[k] == candidate.get(k) for k in keys), 'operation conflict')
+        return 'replay'
+    require(valid(current['logical_sha256']) and current['logical_sha256'] == candidate['predecessor']
+            and current['logical_sha256'] != candidate['logical_sha256'], 'stale predecessor')
+    if 'version' in current or 'version' in candidate:
+        require(candidate.get('parent_manifest_sha256') == sha(enc(current) + '\n')
+                and isinstance(candidate.get('version'), str) and candidate.get('tag') == 'v' + candidate['version'],
+                'stale release identity')
+        publish.check_version(current, candidate)
+    return 'advance'
 
 def inventory(path,names):
     inv={}
@@ -67,9 +74,20 @@ def verify_closed(path, expected):
         check_overhead(path.stat().st_size, check.stat().st_size)
 
 
-def assemble(G,out,op,previous,request_sha,commit,expected,*,edition=None,source_file=None):
+def assemble(G,out,op,previous,request_sha,commit,expected,*,edition=None,source_file=None,batch_fields=None,notes=None):
     import graph as g
     fp=G.fingerprint();require(valid(expected) and expected==fp==G.nodes['release'][1]['logical_sha256'] and G.nodes['release'][1]['operation_id']==op,'not the reviewed graph')
+    change = G.nodes['change:' + op][1]
+    details = parse(change['details'])
+    if previous is not None:
+        require(batch_fields and edition is None and source_file is None and isinstance(notes, str)
+                and change['predecessor'] == G.nodes['release'][1]['predecessor'] == previous
+                and details.get('notes') == notes and isinstance(details.get('delta'), dict)
+                and details['delta'].get('version') == batch_fields['version']
+                and all(details.get(k) == v for k,v in batch_fields.items())
+                and request_sha == batch_fields['request_sha256'], 'batch graph binding drift')
+    else:
+        require(batch_fields is None and notes is None, 'batch requires a predecessor')
     require(valid(op) and valid(request_sha) and re.fullmatch('[a-f0-9]{40}',commit),'operation binding');require(not out.exists(),'existing delivery');out.mkdir()
     db=out/'eu-law-graph.rl'
     if edition is None:
@@ -80,41 +98,39 @@ def assemble(G,out,op,previous,request_sha,commit,expected,*,edition=None,source
         data = source_file.read_bytes()
         require(len(data)==edition['size'] and sha(data)==edition['sha256'], 'prior bytes changed')
         db.write_bytes(data)
-    verify_closed(db,fp);stats=g.metrics(G);details=parse(G.nodes['change:'+op][1]['details']);summary=details.get('summary','')
+    verify_closed(db,fp);stats=g.metrics(G);summary=details.get('summary','')
     qa={'schema':SCHEMA,'logical_sha256':fp,'operation_id':op,'baseline':BASE,'verification':'closed fresh single-file reopen; named properties and all directed relationships; graph fields reconstructed; read-only write rejected','inventory':stats}
     (out/'qa.json').write_text(g.payload(qa),encoding='utf-8');counts=stats['assertion_records']
-    lines=['# EU Law Graph – '+('Corpus migration' if not previous else 'New expression'),'',summary,'','Operation: `'+op+'`','', 'Predecessor: `'+(previous or BASE)+'`','', 'Logical SHA-256: `'+fp+'`','', '## Current graph (not a statement of current law)','']
-    lines += ['- '+k+': '+str(counts.get(k,0)) for k in ('confirmed','hint','open','historical')]
-    lines+=['','## Baseline by source collection','']+['- '+k+': '+str(v) for k,v in sorted(stats['baseline_main_lists'].items())]
-    lines+=['','No historical target is substituted with a newer version. Explicit superseded-address references are searchable as historical. The two 2025/2392 mappings preserve distinct analyses, including two differing predicates. Derived targets are not official consolidations. The pre-existing pair review for the CRA guidance and 2025/2392 omitted explicit mentions in points 139, 141, 151 and 152; no new mapping is inferred from those mentions. Some older pair records lack the underlying bounded search report. The historical judicial links lack complete two-sided anchors. Check official texts before reliance.']
-    lines+=['','## Source ledger','', 'The original assessment and each later disposition remain separate. Only confirmed records project to CANONICAL_RELATION. Source mirrors and structural statements are not counted as confirmed legal relations. Official sources prevail.','']
-    for key,v in sorted(stats['files'].items()):lines.append('- `'+v['path']+'`: '+', '.join(k+' '+str(n) for k,n in sorted(v['dispositions'].items())))
-    lines+=['','## Change in scope','', 'No historical legal rationale is rewritten. Historical transport locators are sealed by digest; their exact values are recoverable against the pinned source only.']
-    if not previous:
+    if previous is None:
+        lines=['# EU Law Graph – Corpus migration','',summary,'','Operation: `'+op+'`','', 'Predecessor: `'+(previous or BASE)+'`','', 'Logical SHA-256: `'+fp+'`','', '## Current graph (not a statement of current law)','']
+        lines += ['- '+k+': '+str(counts.get(k,0)) for k in ('confirmed','hint','open','historical')]
+        lines+=['','## Baseline by source collection','']+['- '+k+': '+str(v) for k,v in sorted(stats['baseline_main_lists'].items())]
+        lines+=['','No historical target is substituted with a newer version. Explicit superseded-address references are searchable as historical. The two 2025/2392 mappings preserve distinct analyses, including two differing predicates. Derived targets are not official consolidations. The pre-existing pair review for the CRA guidance and 2025/2392 omitted explicit mentions in points 139, 141, 151 and 152; no new mapping is inferred from those mentions. Some older pair records lack the underlying bounded search report. The historical judicial links lack complete two-sided anchors. Check official texts before reliance.']
+        lines+=['','## Source ledger','', 'The original assessment and each later disposition remain separate. Only confirmed records project to CANONICAL_RELATION. Source mirrors and structural statements are not counted as confirmed legal relations. Official sources prevail.','']
+        for key,v in sorted(stats['files'].items()):lines.append('- `'+v['path']+'`: '+', '.join(k+' '+str(n) for k,n in sorted(v['dispositions'].items())))
+        lines+=['','## Change in scope','', 'No historical legal rationale is rewritten. Historical transport locators are sealed by digest; their exact values are recoverable against the pinned source only.']
         lines+=['','### Additional pinpoint review: leads only','', 'No original entry was deleted or redirected. These 17 original assessments are not projected as confirmed.','']
         for uid,(label,p) in sorted(G.nodes.items()):
             if label=='RelationAssertion' and 'prior_assessment' in parse(p['assessment']):
                 lines.append('- `'+uid+'` · '+p['gap'])
-    if previous:
-        lines+=['','### New mapping decisions','']
-        for uid,(label,p) in sorted(G.nodes.items()):
-            if label=='RelationAssertion' and p['origin'].startswith('o:'+details['artifact']+':'):
-                lines+=['- `'+uid+'` '+p['status']+' · `'+p['kind']+'` from `'+p['src']+'` to `'+p['dst']+'`.','', '    '+p['reasoning'].replace('\n','\n    '),'']
-    if edition is not None:
-        lines = [
-            '# EU Law Graph – eu-law-graph.rl', '',
-            'Technical reissue: akn4eu.rl is now eu-law-graph.rl. The database bytes are identical.',
-            'Update the reader before opening this edition. No change to legal content, assessments, evidence or review history.',
-            'The existing legal operation and its predecessor are unchanged. Use the exact tag in current.json.',
-            'Prior release: `' + edition['tag'] + '` (asset `' + str(edition['asset_id']) + '`).',
-            'Prior file SHA-256: `' + edition['sha256'] + '`.',
-            'Native file: ' + str(edition['size']) + ' → ' + str(db.stat().st_size) + ' bytes.',
-            '', 'Original mapping change record follows.', '', '---', '',
-        ] + lines
-    (out/'changes.md').write_text('\n'.join(lines)+'\n',encoding='utf-8');inv=inventory(out,NAMES);verify_files(out,inv)
+        if edition is not None:
+            lines = [
+                '# EU Law Graph – eu-law-graph.rl', '',
+                'Technical reissue: akn4eu.rl is now eu-law-graph.rl. The database bytes are identical.',
+                'Update the reader before opening this edition. No change to legal content, assessments, evidence or review history.',
+                'The existing legal operation and its predecessor are unchanged. Use the exact tag in current.json.',
+                'Prior release: `' + edition['tag'] + '` (asset `' + str(edition['asset_id']) + '`).',
+                'Prior file SHA-256: `' + edition['sha256'] + '`.',
+                'Native file: ' + str(edition['size']) + ' → ' + str(db.stat().st_size) + ' bytes.',
+                '', 'Original mapping change record follows.', '', '---', '',
+            ] + lines
+        notes = '\n'.join(lines) + '\n'
+    (out/'changes.md').write_bytes(notes.encode())
+    inv=inventory(out,NAMES);verify_files(out,inv)
     p=dict(schema=SCHEMA,repo=REPO,engine=ENGINE,tag='akn-'+op,operation_id=op,logical_sha256=fp,predecessor=previous,request_sha256=request_sha,commit=commit,name='eu-law-graph.rl',**inv['eu-law-graph.rl'],qa_sha256=inv['qa.json']['sha256'],assets=inv,document_key=details.get('document_key',''),source_sha256=details.get('source_sha256',''))
+    if previous is not None:
+        p.update(batch_fields, tag='v' + batch_fields['version'])
     if edition is not None:
-        import publish
         p['tag'] = 'akn-' + op + publish.EDITION_SUFFIX
         publish.check_edition(edition, p, edition['reviews'])
     (out/'candidate.json').write_text(enc(p)+'\n',encoding='utf-8');return p
@@ -130,42 +146,25 @@ def inactive():
 def bootstrap_guard(path):
     require(path.is_file() and not path.is_symlink() and path.read_bytes()==inactive(),'expected exact inactive baseline, never replace an active graph')
 
-def build(root,out,op,expected,commit):
-    import publish
-    require(valid(op) and valid(expected), 'bad operation')
-    current = root / 'current.json'
-    if op == publish.COMPACT_JOB:
-        import reader, graph as g
-        old = publish.compact_source(current)
-        review = parse((root/'requests'/INITIAL/'review.json').read_bytes())
-        require(old['operation_id'] == INITIAL and expected == old['logical_sha256']
-                and old['reviews'] == review, 'wrong compact request')
-        publish.admit(old, review)
-        # The active immutable asset, not the historical sources alone, is authoritative.
-        G, fp = first(root)
-        require(fp == expected, 'reconstruction drift')
-        with tempfile.TemporaryDirectory() as td:
-            prior = reader.download(old, Path(td))
-            check_storage(prior)
-            g.check_file(prior, G)
-            g.recover(prior)
-            return assemble(G, out, INITIAL, None, LOCK, commit, expected, edition=old, source_file=prior)
-    review = parse((root/'requests'/op/'review.json').read_bytes())
-    prev = None
-    if op==INITIAL:
-        bootstrap_guard(current);request_sha=LOCK
-        publish.admit(dict(operation_id=op,logical_sha256=expected,request_sha256=request_sha),review)
-        G,_=first(root)
-    else:
-        import reader,graph as g,successor
-        req=join_request(root,op);request_sha=digest(req);manifest=parse(current.read_bytes());prev=manifest['logical_sha256']
-        require(req['predecessor']==prev and op!=manifest['operation_id'],'stale or replayed request')
-        publish.admit(dict(operation_id=op,logical_sha256=expected,request_sha256=request_sha),review)
-        require([digest(item) for item in req['qa']['aggregate']]==[review['qa1'],review['qa2']],'review report drift')
-        with tempfile.TemporaryDirectory() as td:
-            path=reader.download(manifest,Path(td));require(sha(Path(path).read_bytes())==manifest['sha256'],'predecessor bytes')
-            G=successor.extend(path,req)
-    return assemble(G,out,op,prev,request_sha,commit,expected)
+def build(root, out, op, expected, commit):
+    """Only a reviewed batch can advance the active immutable release."""
+    import reader
+    require(op not in (INITIAL, publish.COMPACT_JOB), 'historical build disabled')
+    manifest, req, review, fields = publish.reviewed(root, op, expected)
+    reader._manifest(manifest)
+    import batch
+    with tempfile.TemporaryDirectory() as td:
+        path = reader.download(manifest, Path(td))
+        # Verify the parent operation, Change metadata and notes as well as file bytes.
+        with reader.Reader(path, manifest):
+            pass
+        graph = batch.extend(path, req, manifest)
+    require(digest(req) == review['request_sha256'], 'batch mutated in build')
+    return assemble(graph, out, op, req['predecessor'], review['request_sha256'], commit, expected,
+                    batch_fields=fields, notes=req['notes'])
 
-if __name__=='__main__':
-    require(len(sys.argv)==4 and sys.argv[1]=='build','usage: release.py build ROOT OUTPUT');print(enc(build(Path(sys.argv[2]),Path(sys.argv[3]),os.environ['OP'],os.environ['EXPECTED'],os.environ['GITHUB_SHA'])))
+if __name__ == '__main__':
+    require(len(sys.argv) == 4 and sys.argv[1] == 'build', 'usage: release.py build ROOT OUTPUT')
+    publish.check_env(os.environ)
+    print(enc(build(Path(sys.argv[2]), Path(sys.argv[3]), os.environ['OP'],
+                    os.environ['EXPECTED'], os.environ['GITHUB_SHA'])))
