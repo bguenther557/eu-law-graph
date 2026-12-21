@@ -1,5 +1,5 @@
-name: AKN4EU release
-run-name: AKN ${{ inputs.operation }} · ${{ inputs.phase }}
+name: EU Law Graph release
+run-name: EU Law Graph ${{ inputs.operation }} · ${{ inputs.phase }}
 on:
   workflow_dispatch:
     inputs:
@@ -35,7 +35,7 @@ env:
   PYTHONNOUSERSITE: '1'
 jobs:
   build:
-    if: github.repository == 'bguenther557/AKN4EU' && github.actor == 'bguenther557' && github.ref == 'refs/heads/main'
+    if: github.repository == 'bguenther557/eu-law-graph' && github.repository_id == '1312709195' && github.actor == 'bguenther557' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -109,7 +109,7 @@ jobs:
           CANDIDATE_SHA256: ${{ needs.build.outputs.candidate }}
         run: python3 -I relate/publish.py --verify-only
   publish:
-    if: inputs.phase == 'publish' && github.repository == 'bguenther557/AKN4EU' && github.actor == 'bguenther557' && github.ref == 'refs/heads/main'
+    if: inputs.phase == 'publish' && github.repository == 'bguenther557/eu-law-graph' && github.repository_id == '1312709195' && github.actor == 'bguenther557' && github.ref == 'refs/heads/main'
     needs: [build, transfer]
     runs-on: ubuntu-24.04
     permissions:
