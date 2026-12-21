@@ -21,7 +21,7 @@ def check(db,m):
     return dict(logical_sha256=a['logical_sha256'],operation_id=a['operation_id'],units=a['units'],pair_reviews=a['pair_reviews'],assertions=a['assertions'])
 
 def main(cmd,folder,*args):
-    folder=Path(folder);db=folder/'akn4eu.rl';m=g.parse((folder/'manifest.json').read_bytes());result=check(db,m)
+    folder=Path(folder);m=reader._manifest(folder/'manifest.json');db=folder/m['name'];result=check(db,m)
     if cmd=='open':return result
     if cmd=='prepare':return prepare(db,g.parse(Path(args[0]).read_bytes()),Path(args[1]))
     G=g.open_graph(db);g.require(G.fingerprint()==m['logical_sha256'],'manifest logical digest mismatch')
