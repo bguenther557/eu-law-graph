@@ -2,7 +2,7 @@
 from pathlib import Path
 import base64, json, os, re, sys, tempfile
 from graph import enc,sha,parse,require,digest,SCHEMA,ENGINE,BASE,LOCK
-REPO='bguenther557/AKN4EU'
+REPO='bguenther557/eu-law-graph'
 INITIAL=digest(['baseline',BASE,LOCK,SCHEMA]);NAMES=['akn4eu.rl','qa.json','changes.md']
 
 def valid(h):return type(h)==str and bool(re.fullmatch('[a-f0-9]{64}',h))
@@ -74,7 +74,7 @@ def assemble(G,out,op,previous,request_sha,commit,expected,*,edition=None):
     db=out/'akn4eu.rl';g.save(G,db);verify_closed(db,fp);stats=g.metrics(G);details=parse(G.nodes['change:'+op][1]['details']);summary=details.get('summary','')
     qa={'schema':SCHEMA,'logical_sha256':fp,'operation_id':op,'baseline':BASE,'verification':'closed fresh single-file reopen; named properties and all directed relationships; graph fields reconstructed; read-only write rejected','inventory':stats}
     (out/'qa.json').write_text(g.payload(qa),encoding='utf-8');counts=stats['assertion_records']
-    lines=['# AKN4EU – '+('Corpus migration' if not previous else 'New expression'),'',summary,'','Operation: `'+op+'`','', 'Predecessor: `'+(previous or BASE)+'`','', 'Logical SHA-256: `'+fp+'`','', '## Current graph (not a statement of current law)','']
+    lines=['# EU Law Graph – '+('Corpus migration' if not previous else 'New expression'),'',summary,'','Operation: `'+op+'`','', 'Predecessor: `'+(previous or BASE)+'`','', 'Logical SHA-256: `'+fp+'`','', '## Current graph (not a statement of current law)','']
     lines += ['- '+k+': '+str(counts.get(k,0)) for k in ('confirmed','hint','open','historical')]
     lines+=['','## Baseline by source collection','']+['- '+k+': '+str(v) for k,v in sorted(stats['baseline_main_lists'].items())]
     lines+=['','No historical target is substituted with a newer version. Explicit superseded-address references are searchable as historical. The two 2025/2392 mappings preserve distinct analyses, including two differing predicates. Derived targets are not official consolidations. The pre-existing pair review for the CRA guidance and 2025/2392 omitted explicit mentions in points 139, 141, 151 and 152; no new mapping is inferred from those mentions. Some older pair records lack the underlying bounded search report. The historical judicial links lack complete two-sided anchors. Check official texts before reliance.']
@@ -93,7 +93,7 @@ def assemble(G,out,op,previous,request_sha,commit,expected,*,edition=None):
                 lines+=['- `'+uid+'` '+p['status']+' · `'+p['kind']+'` from `'+p['src']+'` to `'+p['dst']+'`.','', '    '+p['reasoning'].replace('\n','\n    '),'']
     if edition is not None:
         lines = [
-            '# AKN4EU – compact native edition 2', '',
+            '# EU Law Graph – compact native edition 2', '',
             'Technical reissue: the pinned checkout and artifact actions now target Node.js 24.',
             'Node.js is not a reader dependency. No change to legal content, assessments, evidence or review history.',
             'The existing legal operation and its predecessor are unchanged. Use the exact tag in current.json.',
