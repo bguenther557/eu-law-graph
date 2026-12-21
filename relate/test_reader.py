@@ -29,9 +29,11 @@ def insert(db, label, **data):
 
 def asset_manifest(path):
     return dict(schema='akn4eu/relate@1', engine='1.7.0', repo='bguenther557/eu-law-graph',
-                tag='release-1', release_id=11, asset_id=12, name='akn4eu.rl',
+                tag='release-1', release_id=11, asset_id=12, name='eu-law-graph.rl',
                 size=path.stat().st_size, sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
                 logical_sha256=LOGICAL, predecessor=None, operation_id=OP,
+                assets={'eu-law-graph.rl':dict(size=path.stat().st_size, sha256=hashlib.sha256(path.read_bytes()).hexdigest()),
+                        'qa.json':dict(sha256='c'*64,size=1),'changes.md':dict(sha256='f'*64,size=1)},
                 qa_sha256='c' * 64, commit='d' * 40, extra='ignored')
 
 
@@ -87,7 +89,7 @@ class ReadTests(Fixture):
         data = self.path.read_bytes()
         corrupt.write_bytes(bytes([data[0] ^ 1]) + data[1:])
         invalid = dict(schema='old', engine='99', repo='other/repo', tag='bad tag',
-                       name='../akn4eu.rl', asset_id=True, release_id=0,
+                       name='../eu-law-graph.rl', asset_id=True, release_id=0,
                        sha256='f' * 64, logical_sha256='wrong', predecessor=LOGICAL,
                        operation_id='', qa_sha256='sha256:' + 'c' * 64, commit='main',
                        size=self.m['size'] + 1)
@@ -343,7 +345,7 @@ class Downloads(Fixture):
 
     def test_exact_public_asset_one_hop_no_credentials_and_fresh_file(self):
         import reader
-        old = self.out / 'akn4eu.rl'
+        old = self.out / 'eu-law-graph.rl'
         old.write_bytes(b'old partial download')
         self.replies(http_response(302, Location=LOCATION, **{'Set-Cookie':'session=test'}),
                      http_response(data=self.data, **{'Content-Length':len(self.data)}))
