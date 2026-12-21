@@ -6,6 +6,14 @@ EU Law Graph connects provisions of EU legislation with guidance and judgments. 
 
 The [trademark policy](./docs/TRADEMARK_POLICY.md) explains how to refer to the project, cite a release and label forks.
 
+## Scope
+
+The graph covers EU information security, artificial intelligence and data protection. It includes cross-sector rules and their interpretation. Sector-specific coverage is limited to **telecommunications, managed services (MSPs), data centre services, managed security services (MSSPs) and finance**.
+
+The deciding question is who the rule directly governs and in what capacity. A rule for another sector does not qualify just because an IT supplier serves that sector. Common product-security and digital identity rules can apply across industries. A rule addressed only to providers of a different regulated service is assessed separately. Amendments and implementing measures follow their operative scope.
+
+This is a research boundary, not a conclusion about legal applicability. Original text, citations, historical versions and verified links remain intact, including references to instruments outside the selection.
+
 ## Which file is current?
 
 **Only [current.json](./current.json) at a pinned `main` commit selects the operative graph.** Download the `.rl` file identified by its `name` field from that exact release. Never select by date, by filename alone or by the GitHub “latest” shortcut. Each release includes `manifest.json`, `qa.json` and `changes.md`. The release manifest identifies the graph asset, byte length, SHA-256, logical graph digest, build commit, predecessor and reviewed operation. The Git source archive alone does not include that binary.
