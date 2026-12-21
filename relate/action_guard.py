@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 FLOW = '.github/workflows/akn4eu-release.yml'
-WORKFLOW_SHA256 = 'b40b7cb17fe5c0af2141b047ca834224e06f5d4374358bd649a4d4bb4e71537b'
+WORKFLOW_SHA256 = '71acb5d2cdcae89634c23ca850ac0b05b5b2896aa7c844592389c42f1dd66880'
 # Require a fresh review before Node 24 EOL (2028-04-30). The controller also
 # checks each upstream action.yml and the complete runner logs on every run.
 RECHECK_BY = dt.date(2027, 10, 1)
@@ -41,7 +41,7 @@ def verify_check(data, env, now):
             and data['head_sha'] == env['GITHUB_SHA'] and data['head_branch'] == 'main'
             and data['event'] == 'workflow_dispatch' and data['path'] == FLOW
             and data['actor']['login'] == data['triggering_actor']['login'] == 'bguenther557'
-            and data['display_title'] == 'AKN ' + env['OP'] + ' · check'
+            and data['display_title'] == 'EU Law Graph ' + env['OP'] + ' · check'
             and data['run_attempt'] == 1 and data['status'] == 'completed'
             and data['conclusion'] == 'success'):
         raise ValueError('A successful check of this operation at this exact commit is required')
@@ -56,10 +56,10 @@ def run_info(env):
         raise ValueError('A check run ID is required')
     conn = http.client.HTTPSConnection('api.github.com', timeout=30)
     try:
-        conn.request('GET', '/repos/bguenther557/AKN4EU/actions/runs/' + run,
+        conn.request('GET', '/repos/bguenther557/eu-law-graph/actions/runs/' + run,
                      headers={'Authorization': 'Bearer ' + env['CHECK_TOKEN'],
                               'Accept': 'application/vnd.github+json',
-                              'User-Agent': 'AKN4EU-check', 'X-GitHub-Api-Version': '2022-11-28'})
+                              'User-Agent': 'eu-law-graph-check', 'X-GitHub-Api-Version': '2022-11-28'})
         with conn.getresponse() as response:
             if response.status != 200:
                 raise ValueError('Cannot verify check run: ' + str(response.status))
