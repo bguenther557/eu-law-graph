@@ -1,0 +1,31 @@
+# Reviewed batches and version numbers
+
+Only the `main` commit's `current.json` selects an active database. Each accepted run creates one immutable `vX.Y.Z` release with a single database `eu-law-graph.rl`, `manifest.json`, `qa.json` and `changes.md`. The English notes in `docs/releases/` name the issues and include a TL;DR and an AI notice. The tag is not an activation receipt. On a conflict, do not edit the earlier snapshot, substitute a different predecessor or rebuild the same release. An operation with no changes produces no release.
+
+## What the version measures
+
+The last unnumbered edition (manifest SHA-256 `1fe5acb7addc2ea5210953ab1232c4d0f77bf770b77204b3e2217ee84376b4b6`) counts as 1.0.0 only for calculation. It has not been retagged. `versioning.inventory` compares unique substantive text-bearing addresses, with one judicial unit per ECLI, and the set of current confirmed assertion identities. Count legal provisions, points, recitals, text-bearing preamble citations and operative material; do not count wrappers, headings, structural links, mirror copies, provenance, reviews, hints, unresolved targets or retired assertions. A new review of the same identity does not increase density. Removals do not cancel out new links. A corrigendum to the same address is not a new act.
+
+Use the **highest** applicable tier against the active predecessor, once per batch:
+
+- **Major:** a breaking ontology change, a new class of legislation, or more new substantive nodes than the predecessor contained. Reset minor and patch to zero.
+- **Minor:** a compatible ontology extension, positive node growth up to and including 100%, or, without new nodes, additions exceeding half of the previous confirmed edges. Reset patch to zero.
+- **Patch:** corrections, removals, other lint fixes, or additions up to and including half of the previous confirmed edges without new nodes. Merely running checks is not a change.
+
+Integer comparisons avoid rounding. A positive increase from zero exceeds the respective threshold. The maintained vocabulary includes EU legislation, guidance and judgments. Enabling another identification format for an existing class is not the addition of a new class of law. Schema maintainers must update the versioned ontology inventory and review compatibility before enabling new vocabulary; unknown unit classes fail closed. Inspect `changes_since` on the direct predecessor for the inventories, actual delta, review hashes and member bindings.
+
+## Public order
+
+`akn4eu/batch@1` is one UTF-8 compact sorted JSON object (no BOM, duplicate keys, nonfinite numbers or trailing line break). `H` is SHA-256 over this encoding; file hashes cover actual bytes. The exact fields are:
+
+- `schema`, `lane` (`weekly`, `special`, `night`), opaque 64-hex `run_id`, `document_key` = `batch:` plus `run_id`, `date` (UTC date), `version` (no v), `predecessor` (logical SHA-256), `parent_manifest_sha256` (exact active manifest bytes including LF).
+- `revisions`: independent, reviewed corrections and changes to existing assertions. Preserve earlier evidence, reasons and decisions. Do not silently relabel an original Official Journal edition as corrected legislation. Apply these before linking new documents.
+- `changes`: ordered [native instrument and pair assessments](HANDOFF.md). All members use the same release predecessor. Each member sees the complete registry extended by earlier members. For n prior and k new works, assess k·n + k·(k−1)/2 new pairs exactly once; record bounded zeros, opposing evidence and rejected candidates. Verify cross-references in both directions, including footnotes, pending targets and implicit and terminological relationships. No intermediate release. The weekly limit is five new documents. The initial special batch requires exactly five. Earlier expressions and aliases cannot be resubmitted as new works.
+- `source_sha256` = H(ordered list of member source SHA-256 strings). `issues` maps each member key and independent revision issue key to a positive issue number. `notes` exactly equals `docs/releases/YYYY-MM-DD-vX.Y.Z.md`, including LF. Use an English title containing the version, `## TL;DR`, the exact affected `#` issue references and `The .rl file and all other repository content are AI-generated.` No personal context or internal process material.
+- `qa.aggregate`: two consecutive independent reviews of the full integrated selection, distinct from authorship. Each has integer `round`, `reviewer`, `subject_sha256` = H(order without `qa` and `operation_id`), `previous_sha256` = null then H(first report), `outcome` = `pass`, `checks` covering each key in `batch.CHECKS` and a substantive English `report`. This supplements, not replaces, both instrument and cross-act reviews. `operation_id` = H(order without `operation_id`). The manifest binds both report digests and the reviewed graph. A digest is not proof of legal authority, permission or reviewer independence.
+
+The maintained [source profiles](PROFILES.md) distinguish final publications, older CELEX identifiers and judicial sources. Use the [revision contract](REVISIONS.md) for an earlier reading or assertion. The regular weekly quota includes new judgments and distinct correction notices. The one initial five-work batch treats source corrections to existing works separately. Use the distinct values of `batch.revision_scopes` as issue keys; an incident relation repaired solely because its underlying quotation changed belongs to the same issue. The change record retains every dependent revision identity and digest.
+
+## Read and challenge
+
+Read `current.json`, use its `name` and exact tag and check the asset and manifest. Look up passages and explanations through the [reader](READER.md). Follow `Change` for the joint operation, not a separately published member. Historical source facts remain addressable by path, blob and pointer. A marked editorial edition has a separate projection checksum; the locked source digests refer to the original, not to an English explanation. The evidence itself is not translated. Treat any discrepancy as a reason to check the official publication. A wider search or later evidence may alter a bounded result.
