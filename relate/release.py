@@ -3,7 +3,7 @@ from pathlib import Path
 import base64, json, os, re, sys, tempfile
 from graph import enc,sha,parse,require,digest,SCHEMA,ENGINE,BASE,LOCK
 REPO='bguenther557/eu-law-graph'
-INITIAL=digest(['baseline',BASE,LOCK,SCHEMA]);NAMES=['akn4eu.rl','qa.json','changes.md']
+INITIAL=digest(['baseline',BASE,LOCK,SCHEMA]);NAMES=['eu-law-graph.rl','qa.json','changes.md']
 
 def valid(h):return type(h)==str and bool(re.fullmatch('[a-f0-9]{64}',h))
 def split_request(req,chunk=320000):
@@ -67,11 +67,20 @@ def verify_closed(path, expected):
         check_overhead(path.stat().st_size, check.stat().st_size)
 
 
-def assemble(G,out,op,previous,request_sha,commit,expected,*,edition=None):
+def assemble(G,out,op,previous,request_sha,commit,expected,*,edition=None,source_file=None):
     import graph as g
     fp=G.fingerprint();require(valid(expected) and expected==fp==G.nodes['release'][1]['logical_sha256'] and G.nodes['release'][1]['operation_id']==op,'not the reviewed graph')
     require(valid(op) and valid(request_sha) and re.fullmatch('[a-f0-9]{40}',commit),'operation binding');require(not out.exists(),'existing delivery');out.mkdir()
-    db=out/'akn4eu.rl';g.save(G,db);verify_closed(db,fp);stats=g.metrics(G);details=parse(G.nodes['change:'+op][1]['details']);summary=details.get('summary','')
+    db=out/'eu-law-graph.rl'
+    if edition is None:
+        require(source_file is None, 'unexpected source file')
+        g.save(G,db)
+    else:
+        require(source_file is not None and not source_file.is_symlink(), 'missing edition asset')
+        data = source_file.read_bytes()
+        require(len(data)==edition['size'] and sha(data)==edition['sha256'], 'prior bytes changed')
+        db.write_bytes(data)
+    verify_closed(db,fp);stats=g.metrics(G);details=parse(G.nodes['change:'+op][1]['details']);summary=details.get('summary','')
     qa={'schema':SCHEMA,'logical_sha256':fp,'operation_id':op,'baseline':BASE,'verification':'closed fresh single-file reopen; named properties and all directed relationships; graph fields reconstructed; read-only write rejected','inventory':stats}
     (out/'qa.json').write_text(g.payload(qa),encoding='utf-8');counts=stats['assertion_records']
     lines=['# EU Law Graph – '+('Corpus migration' if not previous else 'New expression'),'',summary,'','Operation: `'+op+'`','', 'Predecessor: `'+(previous or BASE)+'`','', 'Logical SHA-256: `'+fp+'`','', '## Current graph (not a statement of current law)','']
@@ -93,9 +102,9 @@ def assemble(G,out,op,previous,request_sha,commit,expected,*,edition=None):
                 lines+=['- `'+uid+'` '+p['status']+' · `'+p['kind']+'` from `'+p['src']+'` to `'+p['dst']+'`.','', '    '+p['reasoning'].replace('\n','\n    '),'']
     if edition is not None:
         lines = [
-            '# EU Law Graph – compact native edition 2', '',
-            'Technical reissue: the pinned checkout and artifact actions now target Node.js 24.',
-            'Node.js is not a reader dependency. No change to legal content, assessments, evidence or review history.',
+            '# EU Law Graph – eu-law-graph.rl', '',
+            'Technical reissue: akn4eu.rl is now eu-law-graph.rl. The database bytes are identical.',
+            'Update the reader before opening this edition. No change to legal content, assessments, evidence or review history.',
             'The existing legal operation and its predecessor are unchanged. Use the exact tag in current.json.',
             'Prior release: `' + edition['tag'] + '` (asset `' + str(edition['asset_id']) + '`).',
             'Prior file SHA-256: `' + edition['sha256'] + '`.',
@@ -103,7 +112,7 @@ def assemble(G,out,op,previous,request_sha,commit,expected,*,edition=None):
             '', 'Original mapping change record follows.', '', '---', '',
         ] + lines
     (out/'changes.md').write_text('\n'.join(lines)+'\n',encoding='utf-8');inv=inventory(out,NAMES);verify_files(out,inv)
-    p=dict(schema=SCHEMA,repo=REPO,engine=ENGINE,tag='akn-'+op,operation_id=op,logical_sha256=fp,predecessor=previous,request_sha256=request_sha,commit=commit,name='akn4eu.rl',**inv['akn4eu.rl'],qa_sha256=inv['qa.json']['sha256'],assets=inv,document_key=details.get('document_key',''),source_sha256=details.get('source_sha256',''))
+    p=dict(schema=SCHEMA,repo=REPO,engine=ENGINE,tag='akn-'+op,operation_id=op,logical_sha256=fp,predecessor=previous,request_sha256=request_sha,commit=commit,name='eu-law-graph.rl',**inv['eu-law-graph.rl'],qa_sha256=inv['qa.json']['sha256'],assets=inv,document_key=details.get('document_key',''),source_sha256=details.get('source_sha256',''))
     if edition is not None:
         import publish
         p['tag'] = 'akn-' + op + publish.EDITION_SUFFIX
@@ -140,7 +149,7 @@ def build(root,out,op,expected,commit):
             check_storage(prior)
             g.check_file(prior, G)
             g.recover(prior)
-        return assemble(G, out, INITIAL, None, LOCK, commit, expected, edition=old)
+            return assemble(G, out, INITIAL, None, LOCK, commit, expected, edition=old, source_file=prior)
     review = parse((root/'requests'/op/'review.json').read_bytes())
     prev = None
     if op==INITIAL:
