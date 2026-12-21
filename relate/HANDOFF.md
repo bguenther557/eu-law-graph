@@ -1,4 +1,4 @@
-# Append handoff · `akn4eu/change@1`
+# EU Law Graph append handoff · `akn4eu/change@1`
 
 `delta.validate(request, predecessor, registry, known_units)` returns `None` or raises `ValueError`. It never writes, repairs, resolves links online, or runs request text. Use Python 3.12+; no dependencies. Run `python -B -m unittest -v test_delta` beside `delta.py`. `test_delta.linked()`, `linked(True)`, `mixed()`, `withheld()` and `judicial()` are executable **synthetic test fixtures** for an act, guidance, a reverse comparison, withheld items and a judgment. Never submit fixtures or use their simulated reviews as approvals.
 
