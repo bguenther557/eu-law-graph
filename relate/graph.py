@@ -157,7 +157,11 @@ def recover(path):
         return dict(zip(names,vals)) if obj else vals
     for a in m:
         d=rebuild(a['blob'],''); orig=source(a['source'][9:],d,a['prefix'],a['suffix'])
-        if 'sealed' in a:
+        if 'edition' in a:
+            from public_view import DIGEST
+            require(len(docs)<12 and a['edition']==DIGEST and a['edition_sha256']==orig['source_sha256'] and all(a[k]==v for k,v in locked()[len(docs)].items()),'edited view drift')
+            require(all(at(d,p)=='withheld:sha256:'+h for p,h in parse(a.get('sealed','{}')).items()),'commitment drift')
+        elif 'sealed' in a:
             require(a.get('public_view_sha256')==orig['source_sha256'] and all(at(d,p)=='withheld:sha256:'+h for p,h in parse(a['sealed']).items()),'public view drift')
             require(all(a[k]==v for k,v in locked()[len(docs)].items()),'original lock drift')
         else: require(orig==a,'source hash or byte offset drift')
@@ -424,9 +428,63 @@ def audit(g):
                     require(z['revision']==uid and z['quote']==quotation(a) and sha(z['quote'])==a['quote_sha256'].removeprefix('sha256:') and index[x,'ANCHORS_IN']==[actual] and z['quote'] in g.nodes[actual][1]['text'],'unbound evidence');sides.add(which)
             require(sides=={'src','dst'},'two anchors required');wanted[p['src'],p['dst'],uid,p['kind'],p['family'],p['effect']]+=1
     require(wanted==projected,'projection multiset mismatch')
+    if any(l=='AnalysisRun' and p.get('schema')=='akn4eu/revision@1' for l,p in g.nodes.values()):
+        from revisions import audit_history
+        audit_history(g)
+    # Detect a changed or removed event schema as well as a readable ledger.
+    if any(uid.startswith(('judgment-event:', 'ECLI:')) or p.get('schema')=='akn4eu/judgment@1'
+           or (l=='Occurrence' and p.get('ptr','').startswith('/@judgment/'))
+           for uid,(l,p) in g.nodes.items()):
+        from judgments import audit_history as audit_judgments
+        audit_judgments(g)
+
+def reviewed_rows(g, pending=None):
+    """Rejoin the two event partitions in request order at the transaction boundary.
+
+    Staged graphs have no Change for the new operation yet. Do not rely on
+    insertion order of a JSON object or on physical database row order.
+    """
+    from judgments import history as cases
+    from revisions import history as edits
+    records = {p['operation_id']: (p['predecessor'], parse(p['details']))
+               for label, p in g.nodes.values() if label == 'Change'}
+    if pending is not None:
+        op, prev, details = pending
+        require(op not in records, 'ledger operation replay')
+        records[op] = prev, details
+    groups = collections.defaultdict(lambda: [[], []])
+    for side, events in enumerate((edits(g), cases(g))):
+        for event in events:
+            op, item = event['operation_id'], event['request']
+            part = groups[op][side]
+            require(op in records and item['predecessor'] == records[op][0]
+                    and type(event['index']) is int and event['index'] == len(part)
+                    and (item['action'] == 'judgment') == bool(side), 'ledger event drift')
+            part.append(item)
+    result = {}
+    for op, (_, details) in records.items():
+        ordinary, judicial = groups[op]
+        items = ordinary + judicial
+        if not details.get('document_key', '').startswith('batch:'):
+            continue
+        if not items and not {'revisions_sha256', 'revision_order', 'revision_scopes'}.intersection(details):
+            continue
+        lookup = {item['issue_key']: item for item in items}
+        # A single partition already has a unique order; interleaving needs an
+        # explicit sequence because revision_scopes is a sorted JSON object.
+        order = details.get('revision_order', [] if ordinary and judicial else list(lookup))
+        require(type(order) is list and all(type(k) is str for k in order)
+                and len(order) == len(items) == len(lookup) and set(order) == lookup.keys(), 'ledger inventory drift')
+        rows = [lookup[k] for k in order]
+        require([x for x in rows if x['action'] != 'judgment'] == ordinary
+                and [x for x in rows if x['action'] == 'judgment'] == judicial
+                and details.get('revisions_sha256') == digest(rows)
+                and all(x['as_of'] <= details['date'] for x in rows), 'ledger order, date or digest drift')
+        result[op] = rows
+    return result
 
 def seal(g,op,previous,details):
-    audit(g);g.put('Change','change:'+op,operation_id=op,predecessor=previous or '',details=enc(details));fp=g.fingerprint()
+    audit(g);reviewed_rows(g,(op,previous,details));g.put('Change','change:'+op,operation_id=op,predecessor=previous or '',details=enc(details));fp=g.fingerprint()
     g.put('Release','release',logical_sha256=fp,operation_id=op,schema=SCHEMA,engine=ENGINE,predecessor=previous or '');return fp
 
 def open_graph(path):
@@ -437,7 +495,7 @@ def open_graph(path):
         for x in rows(c,'MATCH (a)-[r]->(b) RETURN a.uid AS s,b.uid AS t,type(r) AS k,properties(r) AS p'):
             require(x['k'] in TYPES,'unknown predicate');g.link(x['s'],x['k'],x['t'],**x['p'])
     finally:c.close()
-    r=g.nodes['release'][1];require(r['schema']==SCHEMA and r['engine']==ENGINE and r['logical_sha256']==g.fingerprint() and 'change:'+r['operation_id'] in g.nodes and sum(1 for l,_ in g.nodes.values() if l=='Release')==1,'release drift');audit(g);return g
+    r=g.nodes['release'][1];require(r['schema']==SCHEMA and r['engine']==ENGINE and r['logical_sha256']==g.fingerprint() and 'change:'+r['operation_id'] in g.nodes and sum(1 for l,_ in g.nodes.values() if l=='Release')==1,'release drift');audit(g);reviewed_rows(g);return g
 
 def current_view(g,m,d):
     """Derived corpus ledger. Historical claims retain their original IDs separately."""
@@ -448,7 +506,7 @@ def current_view(g,m,d):
     def collect(i,prefix,part):
         for n,e in enumerate(part['edges']):
             o=occ(m[i],prefix+'/edges/'+str(n));row=g.nodes[o][1];v=row['revision'];a=g.nodes[v][1]
-            require(v not in uid_set and a['origin']==o and a['content_sha256']==digest(e) and a['reasoning']==e['reasoning'] and a['edge_id']==e['edge_id'] and a['kind']==e['relation'] and a['src']==e['source']['canonical_ref'] and a['dst']==e['target']['canonical_ref'] and row['status']==a['status'],'current/source claim mismatch')
+            require(v not in uid_set and a['origin']==o and a.get('edition_content_sha256',a['content_sha256'])==digest(e) and a['reasoning']==e['reasoning'] and a['edge_id']==e['edge_id'] and a['kind']==e['relation'] and a['src']==e['source']['canonical_ref'] and a['dst']==e['target']['canonical_ref'] and row['status']==a['status'],'current/source claim mismatch')
             uid_set.add(v);edges.append(dict(e,edge_id='xact-rev-'+v,source_edge_id=e['edge_id'],origin=o,revision=v,status=a['status'],evidence_gap=a['gap']))
         for n,e in enumerate(part['unresolved']):
             o=occ(m[i],prefix+'/unresolved/'+str(n));row=g.nodes[o][1];require(row['status']=='open','resolved without review');pending.append(dict(e,origin=o,status='open'))
@@ -460,7 +518,8 @@ def current_view(g,m,d):
     require(len(set(registry))==len(registry) and keys==list(combinations(registry,2)),'pair coverage')
     require(collections.Counter(enc(p) for p in pairs)==collections.Counter(row['details'] for l,row in g.nodes.values() if l=='PairReview'),'pair record drift')
     require(uid_set=={uid for uid,(l,p) in g.nodes.items() if l=='RelationAssertion' and re.fullmatch(r'/(?:cross/)?edges/[0-9]+',g.nodes[p['origin']][1]['ptr'])},'unclaimed cross revision')
-    return dict(schema='akn4eu/current-assessment@1',logical_sha256=g.nodes['release'][1]['logical_sha256'],documents=docs,pairs=pairs,edges=edges,unresolved=pending,rejected=rejected,baseline_count=initial,delta_count=len(edges)-initial,dispositions=dict(collections.Counter(a['status'] for a in edges)))
+    from revisions import augment_view
+    return augment_view(g,dict(schema='akn4eu/current-assessment@1',logical_sha256=g.nodes['release'][1]['logical_sha256'],documents=docs,pairs=pairs,edges=edges,unresolved=pending,rejected=rejected,baseline_count=initial,delta_count=len(edges)-initial,dispositions=dict(collections.Counter(a['status'] for a in edges))))
 
 def export(path,target,original=None):
     target=Path(target); require(not target.exists() and not target.is_symlink(),'output already exists');g=open_graph(path);m,d=recover(path)
@@ -468,11 +527,20 @@ def export(path,target,original=None):
     with tempfile.TemporaryDirectory(dir=target.parent) as temp:
         out=Path(temp)/'export';out.mkdir()
         for i,(a,x) in enumerate(zip(m,d)):
-            if original is not None and i<12:
+            if original is not None and i<12 and 'edition' in a:
+                from public_view import verify
+                verify(x,a,rawdesc[i],rawbase[i]);(out/Path(a['source']).name).write_bytes(raw(rawdesc[i],rawbase[i]))
+            elif original is not None and i<12:
                 a=restore_wrapper(a,rawdesc[i]);x=restore_fields(x,parse(a.get('sealed','{}')),rawbase[i]);require(sha(raw(a,x))==a['source_sha256'],'recovery mismatch');(out/Path(a['source']).name).write_bytes(raw(a,x))
             name=Path(a['json']).name;require(not (out/name).exists(),'duplicate path');(out/name).write_text(payload(x),encoding='utf-8')
         (out/'dispositions.jsonl').write_text(''.join(enc({'origin':uid,**{k:p[k] for k in ('ptr','artifact','status','why','links','reasoning','revision') if k in p}})+'\n' for uid,(l,p) in sorted(g.nodes.items()) if l=='Occurrence' and p['status']!='preserved'),encoding='utf-8')
         (out/'assertions.jsonl').write_text(''.join(enc(p)+'\n' for uid,(l,p) in sorted(g.nodes.items()) if l=='RelationAssertion'),encoding='utf-8')
+        # A judicial overlay is neither an act-pair review nor an original file.
+        from judgments import history
+        events=history(g)
+        if events:
+            ledger=out/'judgment-history.json';require(not ledger.exists(),'duplicate path')
+            ledger.write_text(payload(events),encoding='utf-8')
         if len(d)>=12:(out/'current-assessment.json').write_text(payload(current_view(g,m,d)),encoding='utf-8')
         (out/'inventory.json').write_text(payload(metrics(g)),encoding='utf-8');os.rename(out,target)
 
@@ -516,6 +584,8 @@ def migration(root):
     return G
 
 if __name__=='__main__':
+    # Adapters must see the same Graph class when invoked via this CLI.
+    sys.modules['graph']=sys.modules[__name__]
     import argparse
     p=argparse.ArgumentParser();p.add_argument('action',choices=['export','audit']);p.add_argument('database',type=Path);p.add_argument('out',type=Path,nargs='?');p.add_argument('--restore-from',type=Path);a=p.parse_args()
     if a.action=='export':export(a.database,a.out,a.restore_from)
