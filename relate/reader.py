@@ -1,4 +1,4 @@
-"""Read an immutable AKN4EU release. Official sources remain authoritative."""
+"""Read an immutable EU Law Graph release. Official sources remain authoritative."""
 
 import argparse
 from contextlib import closing
@@ -16,8 +16,27 @@ import relate
 
 
 _STATUSES = ('confirmed', 'hint', 'open', 'historical', 'structure')
-_FIXED = dict(schema='akn4eu/relate@1', engine='1.7.0', repo='bguenther557/AKN4EU',
-              name='akn4eu.rl')
+REPOSITORY = 'bguenther557/eu-law-graph'
+# Canonical SHA-256 (sorted compact JSON followed by LF) of the immutable
+# pre-rename manifests. Historical provenance never selects a network target.
+_PRE_RENAME = {
+    490155068: 'f91892645e6001d47b07a8a92805682b751ed6208bb00a52be1a08840cb21a58',
+    490279413: 'a51b736212ac7f588cc25beedb79e111ea1adefd5ba65f63ea170b7b7c66b114',
+    490345629: '71c9079e91d7be31a7952f1218eb56a732070b3c07a627771b4648fe6b10dc55',
+}
+
+
+def valid_source(m):
+    rid = m.get('release_id')
+    if type(rid) is not int:
+        return False
+    if rid not in _PRE_RENAME:
+        return m.get('repo') == REPOSITORY
+    raw = json.dumps(m, sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+    return hashlib.sha256((raw + '\n').encode()).hexdigest() == _PRE_RENAME[rid]
+
+
+_FIXED = dict(schema='akn4eu/relate@1', engine='1.7.0', name='akn4eu.rl')
 
 
 def _strict_object(pairs):
@@ -44,6 +63,8 @@ def _manifest(value):
     if not isinstance(value, dict):
         raise ValueError('Expected a manifest object or file')
     m = value.copy()
+    if not valid_source(m):
+        raise ValueError('Unexpected manifest repo or pre-rename binding')
     for key, expected in _FIXED.items():
         if m.get(key) != expected:
             raise ValueError(f'Unexpected manifest {key}')
@@ -313,8 +334,8 @@ def download(manifest, directory) -> Path:
     """
     m = _manifest(manifest)
     host = 'api.github.com'
-    target = f"/repos/{m['repo']}/releases/assets/{m['asset_id']}"
-    headers = {'Accept': 'application/octet-stream', 'User-Agent': 'AKN4EU-reader/1'}
+    target = f"/repos/{REPOSITORY}/releases/assets/{m['asset_id']}"
+    headers = {'Accept': 'application/octet-stream', 'User-Agent': 'eu-law-graph-reader/1'}
     Path(directory).mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(dir=directory, prefix='akn4eu-'))
     partial = root / 'download.part'
