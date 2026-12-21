@@ -1,4 +1,6 @@
-# Read one AKN4EU release
+# Read one EU Law Graph release
+
+Use `bguenther557/eu-law-graph` for both `current.json` and release downloads. The `repo` field on a pre-rename manifest records the name at publication. The reader accepts only the three pinned historical manifests under that identity and always downloads from the current repository. Do not edit the manifest or rename `akn4eu.rl`. The file name and schema are stable interface identifiers.
 
 Use Python 3.12+ with `relate-db==1.7.0`. No server, credentials, Relate CLI or build tools are required. A compact edition is a normal `.rl` file. Treat `tag`, `release_id`, `asset_id`, `size` and `sha256` as edition-specific even when the reviewed `operation_id` and `logical_sha256` do not change. The graph records mappings, not official legal determinations. Check the cited official sources before relying on them.
 
