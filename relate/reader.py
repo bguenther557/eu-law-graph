@@ -31,12 +31,18 @@ def valid_source(m):
     if type(rid) is not int:
         return False
     if rid not in _PRE_RENAME:
-        return m.get('repo') == REPOSITORY
+        name = 'eu-law-graph.rl'
+        inv = m.get('assets')
+        return (m.get('repo') == REPOSITORY and m.get('name') == name
+                and isinstance(inv, dict) and set(inv) == {name, 'qa.json', 'changes.md'}
+                and inv[name] == {'size': m.get('size'), 'sha256': m.get('sha256')}
+                and isinstance(inv['qa.json'], dict)
+                and inv['qa.json'].get('sha256') == m.get('qa_sha256'))
     raw = json.dumps(m, sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
     return hashlib.sha256((raw + '\n').encode()).hexdigest() == _PRE_RENAME[rid]
 
 
-_FIXED = dict(schema='akn4eu/relate@1', engine='1.7.0', name='akn4eu.rl')
+_FIXED = dict(schema='akn4eu/relate@1', engine='1.7.0')
 
 
 def _strict_object(pairs):
