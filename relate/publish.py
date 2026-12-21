@@ -1,6 +1,8 @@
 """GitHub Actions only. Receives a sealed data artifact; never executes it.
 No writes to branches. Activation is an independent, verified pointer CAS.
 """
+import base64
+import datetime as dt
 import os,re,json,hashlib,urllib.request,urllib.error,sys
 from pathlib import Path
 REPO='bguenther557/eu-law-graph'
@@ -14,6 +16,128 @@ def valid(s):return isinstance(s,str) and re.fullmatch('[a-f0-9]{64}',s)
 def fmt(x):return json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False)
 def sha(b):return hashlib.sha256(b).hexdigest()
 
+BASELINE_SHA256 = '1fe5acb7addc2ea5210953ab1232c4d0f77bf770b77204b3e2217ee84376b4b6'
+BATCH_FIELDS = set('schema operation_id predecessor parent_manifest_sha256 lane run_id changes '
+                   'revisions qa document_key source_sha256 date notes version issues'.split())
+VERSION = r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}'
+
+
+def digest(obj):
+    return sha(fmt(obj).encode())
+
+
+def strict_json(raw):
+    def strict(pairs):
+        data = dict(pairs)
+        need(len(data) == len(pairs), 'duplicate JSON key')
+        return data
+    value = json.loads(raw.decode('utf-8'), object_pairs_hook=strict)
+    fmt(value)  # Reject non-finite numbers, including overflowing floats.
+    return value
+
+
+def join_request(root, op):
+    """The unprivileged builder and the isolated publisher read the same wire."""
+    need(valid(op), 'unsafe operation')
+    request_dir = Path(root) / 'requests' / op
+    complete = request_dir / 'complete.json'
+    need(not request_dir.parent.is_symlink() and not request_dir.is_symlink()
+         and complete.is_file() and not complete.is_symlink(), 'unsafe request path')
+    m = strict_json(complete.read_bytes())
+    need(type(m) is dict and set(m) == {'operation_id', 'size', 'sha256', 'parts'}
+         and m['operation_id'] == op and type(m['size']) is int and 0 < m['size'] <= 64_000_000
+         and type(m['parts']) is list and 0 < len(m['parts']) <= 500, 'bad request manifest')
+    want = {f'{i:05d}.txt' for i in range(len(m['parts']))} | {'complete.json'}
+    need({f.name for f in request_dir.iterdir()} in (want, want | {'review.json'})
+         and not (request_dir / 'review.json').is_symlink(), 'request inventory')
+    data = bytearray()
+    for i, h in enumerate(m['parts']):
+        part = request_dir / f'{i:05d}.txt'
+        need(not part.is_symlink() and part.is_file() and part.stat().st_size <= 500_000, 'part path')
+        b = part.read_bytes()
+        need(sha(b) == h, 'part hash')
+        data.extend(base64.b64decode(b.rstrip(b'\n'), validate=True))
+        need(len(data) <= m['size'], 'request overflow')
+    raw = bytes(data)
+    need(len(raw) == m['size'] and sha(raw) == m['sha256'], 'request hash')
+    req = strict_json(raw)
+    need(type(req) is dict and req.get('operation_id') == op and fmt(req).encode() == raw,
+         'request identity')
+    return req
+
+
+def check_version(parent, req):
+    version, day = req['version'], req['date']
+    need(isinstance(version, str) and re.fullmatch(VERSION, version), 'invalid version')
+    need(isinstance(day, str) and dt.date.fromisoformat(day).isoformat() == day, 'invalid release date')
+    if 'version' not in parent:
+        need(req['parent_manifest_sha256'] == BASELINE_SHA256, 'unrecognized unversioned parent')
+        return  # The first arithmetic version, like all deltas, is checked by batch.extend.
+    old = parent['version']
+    need(isinstance(old, str) and re.fullmatch(VERSION, old) and parent.get('tag') == 'v' + old
+         and parent.get('date', '') <= day and parent.get('run_id') != req['run_id'], 'stale batch')
+    major, minor, patch = map(int, old.split('.'))
+    need(version in (f'{major+1}.0.0', f'{major}.{minor+1}.0', f'{major}.{minor}.{patch+1}'),
+         'version is not a direct successor')
+
+
+def checked_notes(root, req):
+    body = req['notes']
+    need(isinstance(body, str) and 'TL;DR' in body.upper() and '.rl' in body.lower()
+         and re.search(r'\brepo(?:sitory)?\b', body, re.I)
+         and re.search(r'AI[- ]generated|generated (?:by|using|with) (?:AI|artificial intelligence)', body, re.I),
+         'missing release notes summary or AI disclaimer')
+    path = root / 'docs' / 'releases' / f"{req['date']}-v{req['version']}.md"
+    need(not path.parent.parent.is_symlink() and not path.parent.is_symlink()
+         and path.is_file() and not path.is_symlink() and path.read_bytes() == body.encode(),
+         'reviewed notes path or bytes changed')
+
+
+def batch_fields(req):
+    docs = []
+    for change in req['changes']:
+        need(isinstance(change, dict) and change.get('schema') == 'akn4eu/change@1'
+             and change.get('predecessor') == req['predecessor']
+             and isinstance(change.get('document_key'), str) and change['document_key'].strip()
+             and valid(change.get('source_sha256')), 'invalid batch document')
+        docs.append({k: change[k] for k in ('document_key', 'source_sha256')})
+    need(len({d['document_key'] for d in docs}) == len(docs)
+         and digest([d['source_sha256'] for d in docs]) == req['source_sha256'], 'batch source drift')
+    return dict(documents=docs, request_sha256=digest(req),
+                **{k: req[k] for k in ('version', 'date', 'run_id', 'parent_manifest_sha256',
+                                       'document_key', 'source_sha256')})
+
+
+def reviewed(root, op, expected):
+    """Rebind the exact dispatch, source pointer, reviews and notes at this checkout."""
+    need(valid(op) and valid(expected) and op != COMPACT_JOB, 'only a reviewed batch may be built')
+    req = join_request(root, op)
+    need(set(req) == BATCH_FIELDS and req['schema'] == 'akn4eu/batch@1'
+         and op == digest({k:v for k,v in req.items() if k != 'operation_id'})
+         and valid(req['run_id']) and req['document_key'] == 'batch:' + req['run_id']
+         and req['lane'] in ('night', 'weekly', 'special') and isinstance(req['changes'], list)
+         and isinstance(req['revisions'], list) and (req['changes'] or req['revisions'])
+         and isinstance(req['issues'], dict) and isinstance(req['qa'], dict)
+         and isinstance(req['qa'].get('aggregate'), list), 'invalid batch request')
+    current = root / 'current.json'
+    need(current.is_file() and not current.is_symlink(), 'missing current pointer')
+    raw = current.read_bytes()
+    parent = strict_json(raw)
+    need(isinstance(parent, dict) and sha(raw) == req['parent_manifest_sha256']
+         and valid(req['predecessor']) and parent.get('logical_sha256') == req['predecessor'] != expected
+         and op != parent.get('operation_id'), 'stale or replayed batch')
+    check_version(parent, req)
+    checked_notes(root, req)
+    fields = batch_fields(req)
+    receipt = root / 'requests' / op / 'review.json'
+    need(receipt.is_file() and not receipt.is_symlink(), 'missing review')
+    review = strict_json(receipt.read_bytes())
+    admit(dict(operation_id=op, logical_sha256=expected, request_sha256=fields['request_sha256']), review)
+    need([digest(item) for item in req['qa']['aggregate']] == [review['qa1'], review['qa2']],
+         'review report drift')
+    return parent, req, review, fields
+
+
 def check_env(env):
     need(env.get('GITHUB_ACTIONS')=='true' and env.get('GITHUB_REPOSITORY')==REPO and env.get('GITHUB_REPOSITORY_ID')=='1312709195' and env.get('GITHUB_ACTOR')=='bguenther557' and env.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and env.get('GITHUB_REF')=='refs/heads/main' and re.fullmatch('[0-9a-f]{40}',env.get('GITHUB_SHA','')) and valid(env.get('OP')) and valid(env.get('EXPECTED')),'not admitted')
 
@@ -25,6 +149,7 @@ def remaining(expected,assets):
     return sorted(set(expected)-seen)
 
 def admit(p,r):
+    need(type(r) is dict and set(r) == {'status','qa1','qa2','operation_id','logical_sha256','request_sha256'}, 'review fields')
     need(r.get('status')=='pass' and valid(r.get('qa1')) and valid(r.get('qa2')) and r['qa1']!=r['qa2'],'two distinct reviews required')
     for k in ('operation_id','logical_sha256','request_sha256'):need(valid(p.get(k)) and p[k]==r.get(k),'review does not bind '+k)
 
@@ -83,13 +208,14 @@ def verify_delivery(out, expected):
     need(candidate.is_file() and not candidate.is_symlink(), 'unsafe candidate')
     raw = candidate.read_bytes()
     need(valid(expected) and sha(raw) == expected, 'candidate changed in transit')
-    p = json.loads(raw)
+    p = strict_json(raw)
     meta = {}
     for n in ASSETS:
         asset = out / n
         need(asset.is_file() and not asset.is_symlink() and asset.stat().st_size > 0, 'unsafe input')
         meta[n] = dict(sha256=sha(asset.read_bytes()), size=asset.stat().st_size)
-    need(meta == p['assets'] and meta['eu-law-graph.rl'] == dict(size=p['size'], sha256=p['sha256'])
+    need(fmt(meta) == fmt(p['assets']) and type(p['size']) is int
+         and meta['eu-law-graph.rl'] == dict(size=p['size'], sha256=p['sha256'])
          and p['qa_sha256'] == meta['qa.json']['sha256'], 'delivery drift')
     return p
 
@@ -133,60 +259,138 @@ def receive(inbox, target, archive_sha, candidate_sha):
     print('Verified CI archive and exact delivery inventory')
 
 
+def publication_guard(commit):
+    """Re-read the exact check before writing and again before making a draft public."""
+    import runpy
+    run = os.environ.get('CHECK_RUN', '')
+    need(os.environ.get('PHASE') == 'publish' and re.fullmatch('[1-9][0-9]{0,19}', run)
+         and os.environ.get('GITHUB_RUN_ATTEMPT') == '1'
+         and os.environ.get('GITHUB_TRIGGERING_ACTOR') == 'bguenther557'
+         and os.environ.get('RELEASE_TOKEN'), 'publication requires a checked workflow')
+    # Python -I excludes the checkout from sys.path. Load only the reviewed
+    # sibling policy; never add the artifact, requests or checkout to sys.path.
+    policy = runpy.run_path(str(Path(__file__).resolve().with_name('action_guard.py')))
+    check = api('/actions/runs/' + run)
+    policy['verify_check'](check, os.environ, dt.datetime.now(dt.timezone.utc))
+    fresh_head(commit)
+
+
+def tag_commit(tag):
+    try:
+        ref = api('/git/ref/tags/' + tag)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        raise
+    need(ref['ref'] == 'refs/tags/' + tag, 'wrong tag ref')
+    target = ref['object']
+    if target['type'] == 'tag':
+        need(re.fullmatch('[0-9a-f]{40}', target['sha']), 'invalid tag object')
+        annotated = api('/git/tags/' + target['sha'])
+        need(annotated['tag'] == tag and annotated['sha'] == target['sha'], 'wrong annotated tag')
+        target = annotated['object']
+    need(target['type'] == 'commit' and re.fullmatch('[0-9a-f]{40}', target['sha']), 'wrong tag type')
+    return target['sha']
+
+
+def find_release(tag):
+    matches = []
+    for page in range(1, 101):
+        group = api('/releases?per_page=100&page=' + str(page))
+        need(isinstance(group, list), 'bad release inventory')
+        matches.extend(x for x in group if x['tag_name'] == tag)
+        if len(group) < 100:
+            break
+    else:
+        raise ValueError('release inventory truncated')
+    need(len(matches) < 2, 'ambiguous existing release')
+    return matches[0] if matches else None
+
+
+def release_identity(rel, rid, target, draft):
+    need(type(rid) is int and rid > 0 and rel['id'] == rid and type(draft) is bool
+         and rel['draft'] is draft and rel['prerelease'] is False
+         and all(rel[k] == target[k] for k in ('tag_name', 'target_commitish', 'name')),
+         'conflicting release or draft')
+    need(rel.get('body') == target['body'], 'release body does not match reviewed notes')
+    if not draft:
+        need(rel.get('immutable') is True, 'published release is not immutable')
+    assets = rel['assets']
+    need(all(type(a.get('id')) is int and a['id'] > 0 for a in assets)
+         and len({a['id'] for a in assets}) == len(assets), 'invalid asset identity')
+    return assets
+
+
+def verify_batch_delivery(root, out, p, commit, op, expected):
+    parent, req, review, fields = reviewed(root, op, expected)
+    wanted = dict(schema='akn4eu/relate@1', repo=REPO, engine='1.7.0',
+                  tag='v' + req['version'], operation_id=op, logical_sha256=expected,
+                  predecessor=parent['logical_sha256'], commit=commit, name=ASSETS[0],
+                  assets=p['assets'], qa_sha256=p['assets']['qa.json']['sha256'],
+                  **p['assets'][ASSETS[0]], **fields)
+    need(fmt(p) == fmt(wanted), 'wrong batch release')
+    need((out/'changes.md').read_bytes() == req['notes'].encode(), 'delivery notes mismatch')
+    qa = strict_json((out/'qa.json').read_bytes())
+    need(all(qa.get(k) == p[k] for k in ('schema','logical_sha256','operation_id')), 'QA binding drift')
+    return review, req['notes']
+
+
 def main(verify_only=False):
     check_env(os.environ)
-    commit = os.environ['GITHUB_SHA']
-    job = os.environ['OP']
-    curr = Path('current.json')
-    compact = job == COMPACT_JOB
-    old = compact_source(curr) if compact else None
-    op = old['operation_id'] if compact else job
-    tag = 'akn-' + op + (EDITION_SUFFIX if compact else '')
+    commit, op = os.environ['GITHUB_SHA'], os.environ['OP']
     out = Path('delivery')
     p = verify_delivery(out, os.environ.get('CANDIDATE_SHA256'))
-    review = json.loads((Path('requests')/op/'review.json').read_bytes())
-    admit(p, review)
-    need(p['commit']==commit and p['operation_id']==op and p['logical_sha256']==os.environ['EXPECTED'] and p['tag']==tag and p['repo']==REPO and p['name']=='eu-law-graph.rl' and p['engine']=='1.7.0' and p['schema']=='akn4eu/relate@1','wrong release')
-    if compact:
-        check_edition(old, p, review)
-    else:
-        previous = json.loads(curr.read_bytes())['logical_sha256'] if curr.is_file() else None
-        need(previous == p['predecessor'] and previous != p['logical_sha256'], 'stale pointer')
+    review, body = verify_batch_delivery(Path('.'), out, p, commit, op, os.environ['EXPECTED'])
     if verify_only:
         need('RELEASE_TOKEN' not in os.environ, 'unexpected write credential')
         print('Transfer verified:', p['size'], p['sha256'], p['logical_sha256'])
         return
-    need(os.environ.get('PHASE') == 'publish' and re.fullmatch('[1-9][0-9]*', os.environ.get('CHECK_RUN','')),
-         'publication requires a checked workflow')
-    fresh_head(commit)
+    tag = p['tag']
+    target = dict(tag_name=tag, target_commitish=commit, name='EU Law Graph · ' + tag, body=body)
+    publication_guard(commit)
+    rel = find_release(tag)
+    existing = tag_commit(tag)
+    if rel is None:
+        need(existing is None, 'tag already exists without the reviewed release')
+        fresh_head(commit)
+        rel = api('/releases', 'POST', dict(target, draft=True, prerelease=False,
+                                             make_latest='false', generate_release_notes=False))
+        need(rel['draft'] is True, 'expected a draft')
+    rid, draft = rel['id'], rel['draft']
+    release_identity(rel, rid, target, draft)
+    need(existing == (None if draft else commit), 'conflicting tag target')
+    path = '/releases/' + str(rid)
     meta = p['assets'].copy()
-    matches=[]
-    for page in range(1,101):
-        group=api('/releases?per_page=100&page='+str(page));matches.extend(x for x in group if x['tag_name']==tag)
-        if len(group)<100:break
-    else:raise ValueError('release inventory truncated')
-    need(len(matches)<2,'ambiguous existing release')
-    body='EU Law Graph '+op+'\n\nSee changes.md and qa.json. Only current.json identifies the active release.'
-    if compact:
-        body = 'Download eu-law-graph.rl with the updated reader. The database is byte-for-byte identical to the compact2 release; legal content and review evidence are unchanged.\n\n' + body
-    if matches:
-        rel=matches[0];need(rel['target_commitish']==commit,'conflicting draft or published tag')
-    else:
-        rel=api('/releases','POST',dict(tag_name=tag,target_commitish=commit,name='EU Law Graph · '+op[:12]+(' · eu-law-graph.rl' if compact else ''),body=body,draft=True,prerelease=False,make_latest='false',generate_release_notes=False))
-    rid=int(rel['id']);path='/releases/'+str(rid);need(rel['tag_name']==tag,'wrong tag')
-    actual=api(path)['assets'];missing=remaining(meta,[a for a in actual if a['name']!='manifest.json'])
-    for n in missing:
-        need(rel['draft'],'published asset missing');api(path+'/assets','POST',asset=out/n)
-    actual=api(path)['assets'];need(not remaining(meta,[a for a in actual if a['name']!='manifest.json']),'incomplete draft')
-    p.update(release_id=rid,asset_id=next(x['id'] for x in actual if x['name']=='eu-law-graph.rl'),reviews=review)
-    b=(fmt(p)+'\n').encode();(out/'manifest.json').write_bytes(b);meta['manifest.json']={'size':len(b),'sha256':sha(b)}
-    for n in remaining(meta,actual):
-        need(rel['draft'] and n=='manifest.json','draft incomplete');api(path+'/assets','POST',asset=out/n)
-    need(not remaining(meta,api(path)['assets']),'upload not verified');fresh_head(commit)
-    if rel['draft']:api(path,'PATCH',dict(draft=False,prerelease=False,make_latest='false'))
-    live=api(path);need(not live['draft'] and live['tag_name']==tag and not remaining(meta,live['assets']),'publication readback failed')
-    print('Release id',rid,'logical',p['logical_sha256'],'immutable',live.get('immutable'),'not activated')
-    need(live.get('immutable') is True,'enable immutable releases before activation; existing mutable tag cannot be reused')
+    actual = release_identity(api(path), rid, target, draft)
+    missing = remaining(meta, [a for a in actual if a['name'] != 'manifest.json'])
+    if missing:
+        need(draft and not any(a['name'] == 'manifest.json' for a in actual), 'incomplete sealed release')
+        for name in missing:
+            api(path + '/assets', 'POST', asset=out/name)
+    actual = release_identity(api(path), rid, target, draft)
+    need(not remaining(meta, [a for a in actual if a['name'] != 'manifest.json']), 'incomplete draft')
+    db_id = next(a['id'] for a in actual if a['name'] == ASSETS[0])
+    p.update(release_id=rid, asset_id=db_id, reviews=review)
+    b = (fmt(p) + '\n').encode()
+    (out/'manifest.json').write_bytes(b)
+    meta['manifest.json'] = {'size':len(b), 'sha256':sha(b)}
+    for name in remaining(meta, actual):
+        need(draft and name == 'manifest.json', 'draft incomplete')
+        api(path + '/assets', 'POST', asset=out/name)
+    complete = release_identity(api(path), rid, target, draft)
+    need(not remaining(meta, complete) and any(a['name'] == ASSETS[0] and a['id'] == db_id
+                                              for a in complete), 'upload not verified')
+    if draft:
+        need(tag_commit(tag) is None, 'tag created during upload')
+        publication_guard(commit)
+        api(path, 'PATCH', dict(draft=False, prerelease=False, make_latest='false'))
+    live = release_identity(api(path), rid, target, False)
+    need(not remaining(meta, live) and {a['name']:a['id'] for a in live} ==
+         {a['name']:a['id'] for a in complete} and tag_commit(tag) == commit,
+         'publication or tag readback failed')
+    print('Release id', rid, 'logical', p['logical_sha256'], 'immutable', True, 'not activated')
+
+
 if __name__ == '__main__':
     if sys.argv[1:] == ['--receive']:
         receive(Path('incoming'), Path('delivery'), os.environ['ARCHIVE_SHA256'], os.environ['CANDIDATE_SHA256'])
