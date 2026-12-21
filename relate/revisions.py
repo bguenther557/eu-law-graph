@@ -1,5 +1,5 @@
 """Reviewed overlays on a pinned graph; no I/O, authorization, sealing or publication."""
-from collections import Counter, defaultdict
+from collections import ChainMap, Counter, defaultdict
 import re
 import unicodedata
 from urllib.parse import unquote
@@ -12,6 +12,7 @@ SCHEMA = 'akn4eu/revision@1'
 CHECKS = ('official_text expression_and_date evidence prior_and_lineage '
           'dependencies omissions reasoning rights_and_privacy').split()
 TEXT = ('source_correction', 'corrigendum')
+UNIT = TEXT + ('locator_correction',)
 PRIVATE = re.compile(r'(?<![\w-])1[\w-]{30,34}(?![\w-])|\b(?:legal[ _-]?opinions?|'
                      r'(?:google|shared)[ _-]?drive|file[ _-]?id|internal[ _-]?only)\b', re.I)
 
@@ -38,6 +39,85 @@ REVISION_XHTML = {
         '0ac89423-aaf2-11f0-89c6-01aa75ed71a1.0006.03/DOC_1',
         '56458cbf1c09f57ac261cd785d15c345309177d9b5d487cb08c30051d320cc9c', '2025-10-17'),
 }
+
+
+# One predecessor only. The first hash commits to the qualified prior, exact
+# edit (including incidence), ordered OJ witnesses and date, not permissions.
+# The second binds the original occurrence, including its artifact and cells.
+_ERRATA_PREDECESSOR = 'a4f5d03d67f5812587ba154970b0996b9a8ce0f0b058195bff51b8bcebb42804'
+_ERRATA_XHTML = {
+    '32024R1689': (
+        'dc8116a1-3fe6-11ef-865a-01aa75ed71a1.0006.03/DOC_1',
+        '8f0b656302f9864cc87e040c371f209a9d65ae1a6cecc25ca5eb737e872d721a', '2024-07-12'),
+    '32024R2690': REVISION_XHTML['32024R2690'],
+    '32025R2392': (
+        '2d4a6388-ce5f-11f0-8da2-01aa75ed71a1.0006.03/DOC_1',
+        '8dd48c7990527289ea46b5bd2f3c4dbbac95a89d99de2f3aa5388c3bc9398e0e', '2025-12-01'),
+}
+_REGISTERED = 'celex:32025R2392@oj:eng/annex-II-point-3'
+_ALTERNATE = 'celex:32025R2392@oj:eng~alternative/annex-II-Point3'
+_DEPENDENT = 'f1e7441711f7b726c5c9e9141c3ae2d898d5915e16328ee63184db16e84d3218'
+_ORIGINAL_SUPPORT = '44888673ca7d4035564881f810d45d62eb8ec7266940b7e9d5a6c33b8ce7bc3b'
+_PROJECTED_SUPPORT = ('3b2251e871054ece74d23d3712079f5aa129bad0ecdb7720a98a6320d8c9734f',
+                      'a89e65f81903274b8c0bc0a28542155bcae86b9a345610c6f03c70e1d5151732',
+                      '3893b3c36746be53e797835d96ba643cfbe25ffc3c27e549e01ccaf9ba19406f')
+_ERRATA = {
+    'celex:32024R1689@oj:eng/article-Art41-Para1-subunit-3': (
+        'c0de1c6e5bedf98032b7355e525ee41da08e651c81b7e6a3412d0f9411a88f55',
+        '2d65e9fd6dcf183909924e8a7f2f9727903b7e2b553d7cd04063773f7289d546'),
+    'celex:32024R2690@oj:eng/annex-Point10-3': (
+        '8cac6607014f6529133c7a4d84036f1fb1c3c75e905d0453eac2c7490dc4f9c4',
+        '361b035242d816b1d855dd090b4d60874d222d823f7fd8c7a6cee17b989e7608'),
+    'celex:32024R2690@oj:eng/preamble-citation-1': (
+        '20c388e6442ac1177ce51680345db21dd0159faed1677e947eac2c5fb7a3a412',
+        '29e0950778d14ff444b1898a0af9d16581ef7817d0ae9e5c1fc6dec8be1739ad'),
+    'celex:32024R2690@oj:eng/recital-28': (
+        '2c10c6839b7566cc8a11f12aeabd20efcd1c822cc9903da34cee89dca3e2dc98',
+        'f6e144912865494862e00492e981a04d125d676c3ad557d00077e341afb1db96'),
+    'celex:32025R2392@oj:eng~alternative/annex-II-Point3': (
+        '06a9c44ac334ccaf760d4c2f78e06284c28ebbfdbc60948e9c833854bad1a63b',
+        '340e8ed909e4c3bb2858d2c606bdc38aa9f0a0363661c0ac290045eb54383df9'),
+    'celex:32025R2392@oj:eng/annex-II-point-3': (
+        'fd507c57a1974188bb5a4fa13babaff298563844cedc94ffe5f06dec39039bce',
+        '25c4a078843e7216a4de4fb244471bc66a6c9be8dff3a55023685ea3f0929564'),
+    'f1e7441711f7b726c5c9e9141c3ae2d898d5915e16328ee63184db16e84d3218': (
+        '41387f761944ae17d51095e39048c86eed615f1b6a710b935583da3a2a7934ce',
+        '97f5b870b331ba303f1c680e143d7e7e8fd3ddaa1cb2c118272ca49f330648bf'),
+}
+
+
+_FLAGS = ('official_verified', 'public', 'rights_cleared', 'privacy_checked')
+
+
+def _scoped(row):
+    uid = (row.get('prior') or {}).get('uid')
+    if row.get('predecessor') != _ERRATA_PREDECESSOR or uid not in _ERRATA:
+        return False
+    sources = [{k: v for k, v in w.items() if k not in _FLAGS} for w in row['sources']]
+    proposal = row['proposal']
+    if row['action'] == 'replace':
+        # _verify_edge independently requires the complete review declaration.
+        proposal = {k: v for k, v in proposal.items() if k != 'review'}
+    material = [row['action'], row['prior'], proposal, sources, row['as_of']]
+    require(digest(material) == _ERRATA[uid][0], 'erratum outside scope')
+    return True
+
+
+def _paired(rows):
+    # Distinct text, origins and offsets. A single registered replacement;
+    # no promotion, withdrawal or retargeting of the retained hints.
+    edits = {(x['prior'] or {}).get('uid'): x for x in rows if x['predecessor'] == _ERRATA_PREDECESSOR}
+    for uid in (edits.keys() & _ERRATA.keys()) - {_DEPENDENT}:
+        for prior_item in edits[uid]['proposal']['incident']:
+            require(prior_item['uid'] == _DEPENDENT or prior_item['uid'] not in edits, 'retained hint')
+    pair = {_REGISTERED, _ALTERNATE, _DEPENDENT}
+    if pair.intersection(edits):
+        require(pair.issubset(edits) and
+                edits[_REGISTERED]['proposal']['incident'] == [edits[_DEPENDENT]['prior']],
+                'paired renderings and registered replacement required')
+        for row in rows:
+            if (row['prior'] or {}).get('uid') not in pair:
+                require(not any(w['prior']['uid'] in pair for w in row['sources']), 'extra paired dependency')
 
 
 # Official English instructions (© European Union): OJ L 2025/90420,
@@ -127,7 +207,9 @@ def _validate(G, row, predecessor):
     uid = row['prior']['uid']
     require(row['prior'] == prior(G, uid), 'stale revision')
     label, p = G.nodes[uid]
-    require(label == ('LegalUnit' if row['action'] in TEXT else 'RelationAssertion'), 'wrong prior type')
+    require(label == ('LegalUnit' if row['action'] in UNIT else 'RelationAssertion'), 'wrong prior type')
+    scoped = _scoped(row)
+    require(scoped or row['action'] != 'locator_correction', 'unsupported locator correction')
     if p.get('revision_event'):
         last = parse(G.nodes[p['revision_event']][1]['details'])['request']
         require(last['as_of'] <= row['as_of'], 'backdated assertion edit')
@@ -135,32 +217,35 @@ def _validate(G, row, predecessor):
 
 
 def _source(G, row, proof, ref, *, notice=False):
-    flags = 'official_verified public rights_cleared privacy_checked'
-    d.fields(proof, 'prior celex published_on official_url source_sha256 locator quote quote_sha256 ' + flags,
+    d.fields(proof, 'prior celex published_on official_url source_sha256 locator quote quote_sha256 ' + ' '.join(_FLAGS),
              'official evidence')
     require(proof['prior'] == prior(G, ref), 'evidence prior')
     label, u = G.nodes[ref]
     require(label == 'LegalUnit' and u['text'].strip() and u['locator'] == proof['locator'], 'unit evidence')
     d.prose(proof['locator'], 'pinpoint')
-    require(row['as_of'] >= u.get('text_as_of', ''), 'backdated witness')
-    require(all(proof[k] is True for k in flags.split()), 'unapproved evidence')
+    require(row['as_of'] >= max(u.get('text_as_of', ''), u.get('locator_as_of', '')), 'backdated witness')
+    require(all(proof[k] is True for k in _FLAGS), 'unapproved evidence')
     d.check_sha(proof['source_sha256'], 'manifestation digest')
     require(sha(d.prose(proof['quote'], 'witness')) == proof['quote_sha256'], 'witness hash')
     pub = d.date(proof['published_on'])
     require(pub <= d.date(row['as_of']), 'future evidence')
     code = proof['celex']
     doc = u['doc']
-    require(ref.startswith(doc + '/') and doc.endswith(':eng') and not u.get('ecli') and
+    scoped = _scoped(row)
+    # Only this alternative occurrence can cite the underlying English OJ.
+    # Its graph address and all relation endpoints remain unmodified.
+    identity = doc.removesuffix('~alternative') if scoped and ref == _ALTERNATE else doc
+    require(ref.startswith(doc + '/') and identity.endswith(':eng') and not u.get('ecli') and
             u['type'] not in ('judicial_decision', 'case_law'), 'unsupported text expression')
-    base, lang = d.expression(doc)
+    base, lang = d.expression(identity)
     require(lang == 'en' and base == u['celex'] and pub.year >= int(base[1:5]), 'expression identity')
     if notice:
         require(re.fullmatch(re.escape(base) + r'R\((?!00\))[0-9]{2}\)', code), 'corrigendum identity')
     else:
         require(code == base, 'official identity')
     url, h = proof['official_url'], proof['source_sha256']
-    if code in REVISION_XHTML:
-        item, expected, published = REVISION_XHTML[code]
+    if scoped or code in REVISION_XHTML:
+        item, expected, published = (_ERRATA_XHTML if scoped else REVISION_XHTML)[code]
         require(url == d.CELLAR + item, 'CELLAR binding')
         require(h == expected, 'CELLAR digest')
         require(proof['published_on'] == published, 'CELLAR publication')
@@ -213,15 +298,36 @@ def _pinned_instruction(row, ref, text, result, original):
             require(text.count(before) == result.count(before), 'pinned instruction: notice required')
 
 
-def _text(G, row, unit, affected, retiring, event):
+def _locator(G, row, unit, event):
+    # The printed parent is not a new graph node. Never change source cells.
+    p = row['proposal']
+    field, old, new = p['field'], p['before'], p['after']
+    details = parse(unit['details'])
+    require(len(row['sources']) == 1 and row['sources'][0]['quote'] == unit['text'], 'locator witness')
+    _source(G, row, row['sources'][0], unit['uid'])
+    if field == 'locator':
+        require(unit['locator'] == old, 'original pinpoint')
+        details.update(locator=new, parent_locator=new.rsplit('(', 1)[0],
+                       structure_gap='Printed parent has no separate graph unit')
+    else:
+        origin = G.nodes[unit['origin']][1]
+        cells = dict(zip(origin['names'], origin['cells'], strict=True))
+        require(field == 'annex_header_ref' and parse(cells['akn4eu_headerofannex_ref']) == old,
+                'original annex header')
+        details['akn4eu_headerofannex_ref'] = new
+    return dict(unit, **{field: new, 'original_' + field: old}, details=enc(details),
+                locator_revision=event, locator_as_of=row['as_of'], locator_source_celex=unit['celex'])
+
+
+def _unit(G, row, unit, event):
     proposal = row['proposal']
-    d.fields(proposal, 'start before after incident application', 'text correction')
+    locator = row['action'] == 'locator_correction'
+    d.fields(proposal, ('field' if locator else 'start') + ' before after incident application', 'unit correction')
     ref = unit['uid']
     require('@oj:eng' in unit['doc'], 'only the exact OJ expression can be corrected')
     d.prose(proposal['application'], 'temporal limits')
-    require(proposal['incident'] == [prior(G, x) for x in sorted(affected)], 'incident inventory')
-    require(all(x in retiring or G.nodes[x][1]['status'] != 'confirmed' for x in affected),
-            'incident confirmed assertion needs explicit replacement or withdrawal')
+    if locator:
+        return _locator(G, row, unit, event)
     old, new, i = proposal['before'], proposal['after'], proposal['start']
     text = unit['text']
     require(type(i) is int and i >= 0 and type(old) is type(new) is str and old.strip() and new.strip()
@@ -386,7 +492,7 @@ def _verify_edge(G, work, row, previous, keys, reasons, retired):
         ref = ep['canonical_ref']
         u = units[ref] = work.nodes[ref][1]
         _source(G, row, proof, ref)
-        require(ep['document_key'] == u['doc'] and row['as_of'] >= u.get('text_as_of', ''),
+        require(ep['document_key'] == u['doc'] and row['as_of'] >= max(u.get('text_as_of', ''), u.get('locator_as_of', '')),
                 'anchor version')
         d.cross_anchor(a, ep, role, {ref: u['text']}, {ref: u['locator']})
         original = u.get('oj_text', u['text'])
@@ -530,15 +636,98 @@ def _overlaps(G, work, changed):
                     require(enclosing.replace(old, new) == result, 'misplaced overlapping text')
 
 
+def _support_stage(G, previous):
+    # A single reviewed editorial projection of the registered occurrence.
+    # The source descriptor selects the expected hashes, not the assertion itself.
+    import public_view
+    require(previous['uid'] == _DEPENDENT, 'unrelated support')
+    blob = G.nodes[previous['origin']][1]['artifact']
+    desc, = [p for label,p in G.nodes.values() if label == 'SourceArtifact' and p['blob'] == blob]
+    if 'edition' not in desc:
+        require('edition_sha256' not in desc, 'unbound source edition')
+        return _ORIGINAL_SUPPORT, None
+    descriptor, support, content = _PROJECTED_SUPPORT
+    require(desc['edition'] == public_view.DIGEST and digest(desc) == descriptor, 'registered source edition')
+    return support, content
+
+
+def _audit_errata(G, events, links):
+    # Reconstruct the common prestate, not the current text or another
+    # operation's copy. Incidence is committed in each scoped request.
+    groups = defaultdict(list)
+    for e in events:
+        row = e['request']
+        if row['action'] == 'locator_correction' or _scoped(row):
+            require(_scoped(row), 'unsupported locator history')
+            groups[e['operation_id']].append(e)
+    for group in groups.values():
+        _paired([e['request'] for e in group])
+        snapshots = {e['previous']['uid']: (G.nodes[e['previous']['uid']][0], e['previous']) for e in group}
+        require(len(snapshots) == len(group), 'duplicate erratum')
+        pre = g.Graph()
+        pre.nodes = ChainMap(snapshots, G.nodes)
+        for e in group:
+            row, previous, result, key = e['request'], e['previous'], e['result'], e['uid']
+            uid = previous['uid']
+            require(_validate(pre, row, _ERRATA_PREDECESSOR) == previous, 'erratum prestate')
+            for n, proof in enumerate(row['sources']):
+                mid = f'manifest:{key}:{n}'
+                require(links[mid, 'ORIGIN'] == [proof['prior']['origin']] and
+                        links[mid, 'REFERS_TO'] == [proof['prior']['uid']], 'erratum evidence origin')
+            label, origin = G.nodes[previous['origin']]
+            if uid == _DEPENDENT:
+                # The only authorized changes to its source occurrence are the
+                # retirement fields. Retain the original evidence and decisions.
+                origin = origin.copy()
+                for field in ('retired_by', 'prior_status', 'superseded_by', 'retirement_reason'):
+                    require(origin.pop(field, None) == G.nodes[uid][1][field], 'retired origin')
+                origin['status'] = previous['status']
+                support = [p for l, p in G.nodes.values() if l in ('Rationale', 'ReviewDecision', 'EvidenceAnchor')
+                           and p.get('revision') == uid]
+                required, _ = _support_stage(G, previous)
+                require(digest(sorted(support, key=lambda x: x['uid'])) == required, 'retired support')
+                anchors = [f'anchor:{uid}:{i}' for i in (0, 1)]
+                require(links[uid, 'ANALYSIS'] == ['run:' + origin['artifact']] and
+                        sorted(links[uid, 'ANCHOR']) == anchors and
+                        sorted(links[uid, 'REVIEW']) == sorted(['review:' + previous['origin'],
+                                                               *links[key, 'DECISION']]) and
+                        all(links[a, 'ANCHORS_IN'] == [previous[k]]
+                            for a, k in zip(anchors, ('src', 'dst'))), 'retired support links')
+                proposal = row['proposal']
+                require(result and result['replaces'] == uid and result['identity'] == previous['identity'] and
+                        result['content_sha256'] == digest(dict(proposal, edge_id='rev-' + digest(proposal))),
+                        'registered correction drift')
+                for n, a in enumerate(proposal['evidence']):
+                    ref = a['canonical_ref']
+                    _source(pre, row, row['sources'][n], ref)
+                    aid = f"anchor:{result['uid']}:{n}"
+                    anchor = G.nodes[aid][1]
+                    require(anchor['locator'] == a['locator'] and anchor['role'] == a['anchor_role'] and
+                            anchor['quote'] == a['quote'] and links[aid, 'DERIVED_FROM'] ==
+                            ([G.nodes[_REGISTERED][1]['text_revision']] if n else []), 'registered anchor')
+            else:
+                require(_unit(pre, row, previous, key) == result, 'erratum projection')
+            require(label == 'Occurrence' and digest(origin) == _ERRATA[uid][1], 'erratum original')
+
+
 def audit_history(G):
     """Additional ledger closure check, complementary to graph.audit's projection audit."""
     rows = history(G)
+    ids = {e['uid'] for e in rows}
+    for uid in _ERRATA.keys() & G.nodes.keys():
+        unit = G.nodes[uid][1]
+        for field in ('locator_revision', 'text_revision'):
+            if field in unit:
+                require(unit[field] in ids, 'orphan erratum')
     if not rows:
         return
     links = defaultdict(list)
     for s, k, t, _ in G.edges:
-        if k in ('REVIEW', 'DECISION', 'PROJECTS', 'DERIVED_FROM', 'MANIFESTATION', 'ANCHOR', 'ANCHORS_IN'):
+        if (k in ('REVIEW', 'DECISION', 'PROJECTS', 'DERIVED_FROM', 'MANIFESTATION', 'ANCHOR', 'ANCHORS_IN')
+                or (s == _DEPENDENT and k == 'ANALYSIS')
+                or (s.startswith('manifest:revision:') and k in ('ORIGIN', 'REFERS_TO'))):
             links[s, k].append(t)
+    _audit_errata(G, rows, links)
     last, retired = {}, set()
     for event in rows:
         key, row = event['uid'], event['request']
@@ -549,17 +738,22 @@ def audit_history(G):
             uid = previous['uid']
             require(uid not in retired and digest(previous) == row['prior']['row_sha256'] and
                     row['prior']['uid'] == uid and last.get(uid, previous) == previous, 'revision fork')
-            if row['action'] not in TEXT:
+            if row['action'] not in UNIT:
                 current = G.nodes[uid][1]
-                require(current == dict(previous, status='historical', prior_status=previous['status'],
-                                        retired_by=key, superseded_by=result['uid'] if result else '',
-                                        retirement_reason=row['reason']), 'retirement drift')
+                expected = dict(previous, status='historical', prior_status=previous['status'],
+                                retired_by=key, superseded_by=result['uid'] if result else '',
+                                retirement_reason=row['reason'])
+                if uid == _DEPENDENT and _scoped(row):
+                    _, content = _support_stage(G, previous)
+                    if content is not None:
+                        expected['edition_content_sha256'] = content
+                require(current == expected, 'retirement drift')
                 retired.add(uid)
         if result:
             uid = result['uid']
-            require(uid not in retired and (row['action'] in TEXT or uid not in last), 'revision cycle')
+            require(uid not in retired and (row['action'] in UNIT or uid not in last), 'revision cycle')
             last[uid] = result
-            if row['action'] not in TEXT:
+            if row['action'] not in UNIT:
                 anchors = row['proposal']['evidence']
                 require(len(links[uid, 'ANCHOR']) == len(anchors), 'revision evidence count')
                 for n, a in enumerate(anchors):
@@ -632,17 +826,22 @@ def _apply(G, rows, op):
         if p:
             require(p['uid'] not in seen, 'multiple edits to a prior')
             seen.add(p['uid'])
-            if row['action'] not in TEXT:
+            if row['action'] not in UNIT:
                 retiring.add(p['uid'])
         events.append((row, p, f'revision:{op}:{i}'))
+    _paired(rows)
     # Copy on write. Even the last rejected row leaves the caller's graph untouched.
     work = g.Graph()
     work.nodes, work.edges = G.nodes.copy(), G.edges.copy()
     incidence = _incidence(G)
     for i, (row, p, event) in enumerate(events):
-        if row['action'] in TEXT:
+        if row['action'] in UNIT:
             ref = p['uid']
-            result = _text(G, row, p, incidence[ref], retiring, event)
+            affected = incidence[ref]
+            require(row['proposal']['incident'] == [prior(G, x) for x in sorted(affected)], 'incident inventory')
+            require(all(x in retiring or G.nodes[x][1]['status'] != 'confirmed' for x in affected),
+                    'incident confirmed assertion needs explicit replacement or withdrawal')
+            result = _unit(G, row, p, event)
             work.nodes[ref] = ('LegalUnit', result)
             _record(work, row, p, result, event, op, i, len(old) + i)
     _overlaps(G, work, {p['uid']: _overlap_binding(row)
@@ -652,7 +851,7 @@ def _apply(G, rows, op):
     index = _index(G, retiring)
     additions = []
     for i, (row, p, event) in enumerate(events):
-        if row['action'] in TEXT:
+        if row['action'] in UNIT:
             continue
         require(row['action'] in ('replace', 'withdraw', 'densify'), 'unsupported revision action')
         result = None
