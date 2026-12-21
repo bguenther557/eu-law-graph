@@ -1,6 +1,5 @@
 """Append a single reviewed EU expression. No model calls, no permissive imports."""
 import graph as g
-import delta
 
 def contains(graph,op):
     row=graph.nodes.get('change:'+op)
@@ -11,8 +10,15 @@ def registered(G):
 
 def extend(path,req):
     G=g.open_graph(path);old=G.nodes['release'][1];prev=old['logical_sha256']
-    req=g.parse(g.enc(req));known={ref:p['text'] for ref,(l,p) in G.nodes.items() if l=='LegalUnit'}
-    registry=registered(G);delta.validate(req,prev,registry,known)
+    del G.nodes['release']
+    details=append(G,req,prev)
+    g.seal(G,req['operation_id'],prev,details)
+    return G
+
+def append(G,req,prev):
+    from judgments import validate_member
+    req=g.parse(g.enc(req));registry=registered(G)
+    known=validate_member(G,req,prev,registry)
     op=req['operation_id'];g.require(not contains(G,op),'replay: verify rather than append')
     key=req['document_key'];inst=req['instrument'];cross=req['cross'];units={};aliases={};tree=[];dec={}
     desc=g.source('change-'+op+'.json',req);origin=lambda p:g.occ(desc,p)
@@ -35,10 +41,12 @@ def extend(path,req):
     for group in ('aggregate','instrument'):
         for j in range(2):put(f'/qa/{group}/{j}','review','source-bound independent review')
     for e in cross['edges']:
+        if e['source']['canonical_ref'].endswith('/preamble-citation-2'):
+            from revisions import _basis_target
+            _basis_target(G,G.nodes[e['source']['canonical_ref']][1],{'doc':e['target']['document_key']})
         for a in e['evidence']:
             if a['canonical_ref'] in known:
                 loc=G.nodes[a['canonical_ref']][1]['locator'];g.require(a['locator']==loc,'prior locator drift')
-    del G.nodes['release']
     g.materialize([req],[desc],units,aliases,tree,[],dec,previous=G)
     for (i,p),z in dec.items():
         o=G.nodes[origin(p)][1];g.require(o['status']==z['status'],'new assertion failed: '+p)
@@ -50,5 +58,4 @@ def extend(path,req):
     for u in inst['case_law']:
         a=u['decision'];src=origin(units[u['canonical_ref']]['ptr']+'/decision');mid=G.put('SourceManifestation','meta:'+src,origin=src,sha256=a['source_sha256'],url=a['official_url'],details=g.enc(a));G.link(mid,'ORIGIN',src);G.link('judgment:'+u['canonical_ref'],'MANIFESTATION',mid)
     g.require(registered(G)==sorted([*registry,key]),'unexpected registry change')
-    g.seal(G,op,prev,dict(summary='Added '+key+' including instrument, case-law audit, two-way pair assessments and review decisions.',artifact=desc['blob'],source_sha256=req['source_sha256'],document_key=key,request_sha256=g.digest(req),pairs=len(cross['pairs']),instrument=len(inst['canonical_edges']),cross=len(cross['edges']),open=len(cross['unresolved']),rejected=len(cross['rejected'])))
-    return G
+    return dict(summary='Added '+key+' including instrument, case-law audit, two-way pair assessments and review decisions.',artifact=desc['blob'],source_sha256=req['source_sha256'],document_key=key,request_sha256=g.digest(req),pairs=len(cross['pairs']),instrument=len(inst['canonical_edges']),cross=len(cross['edges']),open=len(cross['unresolved']),rejected=len(cross['rejected']))
