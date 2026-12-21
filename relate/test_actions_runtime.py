@@ -39,7 +39,7 @@ class Runtime(unittest.TestCase):
                 inbox.mkdir()
                 inv = {n: {'size': len(n), 'sha256': publish.sha(n.encode())} for n in publish.ASSETS}
                 candidate = publish.fmt({'assets': inv, 'qa_sha256': inv['qa.json']['sha256'],
-                                         **inv['akn4eu.rl']}).encode()
+                                         **inv['eu-law-graph.rl']}).encode()
                 archive = inbox/'transfer.zip'
                 with zipfile.ZipFile(archive, 'x', compression=zipfile.ZIP_STORED) as z:
                     z.writestr('candidate.json', candidate)
@@ -110,16 +110,16 @@ class Runtime(unittest.TestCase):
             for n in publish.ASSETS:
                 (out/n).write_bytes(n.encode())
             inv={n:{'size':len(n),'sha256':publish.sha(n.encode())} for n in publish.ASSETS}
-            p={'assets':inv,'qa_sha256':inv['qa.json']['sha256'],**inv['akn4eu.rl']}
+            p={'assets':inv,'qa_sha256':inv['qa.json']['sha256'],**inv['eu-law-graph.rl']}
             (out/'candidate.json').write_text(publish.fmt(p))
             expected=publish.sha((out/'candidate.json').read_bytes())
             self.assertEqual(publish.verify_delivery(out,expected),p)
             with self.assertRaises(ValueError):publish.verify_delivery(out,'e'*64)
-            (out/'akn4eu.rl').write_bytes(b'changed')
+            (out/'eu-law-graph.rl').write_bytes(b'changed')
             with self.assertRaises(ValueError):publish.verify_delivery(out,expected)
 
     def test_technical_issue_cannot_replay_earlier_job(self):
-        self.assertEqual(publish.COMPACT_JOB, 'd0e692e605953b7a5a000e8ba00d7629c37336bbd533b8761733cb3760b70ed3')
-        self.assertEqual(publish.EDITION_SUFFIX,'-compact2')
+        self.assertEqual(publish.COMPACT_JOB, 'f1065e5dd47a6fa8831caa2ff3572426a2c310b2e3fa69028ffe09272df9d9ad')
+        self.assertEqual(publish.EDITION_SUFFIX,'-eu-law-graph')
         with self.assertRaises(ValueError):
             publish.check_edition({'tag':'akn-x','size':105570304,'reviews':{},'assets':{}}, {},{})
