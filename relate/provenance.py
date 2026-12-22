@@ -9,15 +9,41 @@ import graph as g
 from graph import enc, parse, require
 
 
+# Ordered (original blob, digest of {source pointer: nonempty target pairs}).
+# Derived by the migration adapters from the byte-verified baseline originals,
+# before materialization or the historical editorial view. Legacy releases
+# carry no separate inventory and must not supply their own expected digest.
+_BASE_REFERENCES = (
+    ('3f6cea566efed91ae5b0146e2b3e834a460a4618', '5525e95efb132e1b83b916d4aecf5e1fba8ab2836e4c145f2919a48debcd20cd'),
+    ('fe19adf935bad8445cbd387c52a1a0ae627b27da', '24159c9b3f41b97509b5fba610aed5e9a221e0b98ac623f77dc965bbb41dd434'),
+    ('83b2307d17fc73a3b170b8048cce930ea3ec356a', 'b40dc4dd3914714b3bf7e59601266c29a046ec09ed2df3d10b939b1dd731531d'),
+    ('06ea3ea2b5115e7d17641d57919fd2d5e3f45b15', '140be4dba9f917041fcd5e4cfa93365bd765a4145eae15a25e2928c07b080176'),
+    ('c5f20d94719de7a1c0835f2858deab61b3a70abd', '1ab4fbfe2a54b5657587d52566f0d0b65f6c599ac1428b470c1d2a203c7ef768'),
+    ('fbdd931503d58ee107cef88fb07a9c12b7f3406c', '5f5733a42ea4a8f1cde653df20121708b3d22b50f79d5b79bdeb73ffabed91fc'),
+    ('90b7fa31dd0bff5634a352c2db9614ebdec39325', '4d9a8a14acdc867f8bb21280155056d2766733df035c1b860dd1561e07afeab8'),
+    ('57db24da2ee12b82b4002e31bc01650b95ec2235', 'd307b65517cf70ff46f6f952d602c1f828441aa70d4f42d566ef53753f1d96c9'),
+    ('04e8e599352a4e3e299ea5a8f959602d984b72d9', '1cb0bc597ee037dae8f33dc74f2062091dd1741478f115824a22956c3c4d28f4'),
+    ('f69044740a6156a48f64eb0c74e3497d1f8ab2a7', 'b5fe5cc2157164952076f4696454dcc602fb96b17f585fba5546d10bf86b9d64'),
+    ('e427092d67eea6de6b82ac14912b433920c08401', '55a28437a3768c060f04325ccf68a1cc6e0c5e343cfaf310809bd430027557fa'),
+    ('fda595865d195ef20523e5f4ff9f8024456144ee', 'cf4a18517e4a82b8600afa9f64aa0bf5838a0c384b5b79f26f7bda05e681d64f'),
+)
+_BASE_BY_BLOB = {blob: (i, digest) for i, (blob, digest) in enumerate(_BASE_REFERENCES)}
+_MEMBER = 'akn4eu/change@1'
+_MEMBER_VERDICTS = {'edges': 'accepted', 'pairs': 'assessed', 'unresolved': 'withheld', 'rejected': 'rejected'}
+
+
 class GraphAccess:
     def __init__(self, graph):
         self.graph = graph
         self.out = defaultdict(list)
         self.support = defaultdict(list)
         self.files = defaultdict(list)
+        self.occurrences = defaultdict(list)
         for uid, (label, p) in graph.nodes.items():
             if label == 'SourceArtifact':
                 self.files[p['ordinal']].append(p)
+            if label == 'Occurrence' and 'artifact' in p:
+                self.occurrences[p['artifact']].append(p)
             if label in ('EvidenceAnchor', 'Rationale', 'ReviewDecision'):
                 self.support[label, p.get('revision')].append(uid)
         for s, kind, t, props in graph.edges:
@@ -41,6 +67,9 @@ class GraphAccess:
         rows = self.files[ordinal]
         require(len(rows) == 1, 'ambiguous or missing source artifact ordinal')
         return rows[0]
+
+    def reference_rows(self, artifact):
+        return (p for p in self.occurrences[artifact] if p['links'] != '[]')
 
 
 class ReaderAccess:
@@ -88,6 +117,10 @@ class ReaderAccess:
         require(len(rows) == 1, 'ambiguous or missing source artifact ordinal')
         return rows[0]['p']
 
+    def reference_rows(self, artifact):
+        return self.reader._rows("MATCH (n:Occurrence {artifact:$artifact}) WHERE n.links <> '[]' "
+                                 "RETURN n.uid AS uid, n.ptr AS ptr, n.links AS links LIMIT 10001", artifact=artifact)
+
 
 class Replay:
     def __init__(self, access, events):
@@ -98,6 +131,10 @@ class Replay:
         self.revisions = defaultdict(list)
         self.incidents = defaultdict(list)
         self.members = {}
+        self.member_edges = {}
+        self.sources = {}
+        self.reference_indexes = {}
+        self.schemas = {}
         self.analyses = set()
         self.editions = set()
         self.decisions = {}
@@ -173,13 +210,84 @@ class Replay:
             require(g.sha(g.raw(desc, data)) == desc['edition_sha256'], 'source editorial bytes')
             self.editions.add(artifact)
 
-    def source_references(self, occurrence, assessment, *, local=None):
-        pairs = assessment.get('links', [])
+    def source_data(self, desc):
+        artifact = desc['blob']
+        if artifact not in self.sources:
+            data = self.source_row(self.occurrence(artifact, ''))
+            if 'edition' in desc:
+                self.edition_source(desc)
+            else:
+                raw = g.raw(desc, data)
+                require(g.blob(raw) == artifact and g.sha(raw) == desc['source_sha256'], 'source artifact bytes')
+            self.sources[artifact] = data
+        return self.sources[artifact]
+
+    def source_schema(self, desc):
+        artifact = desc['blob']
+        if artifact not in self.schemas:
+            root = self.occurrence(artifact, '')
+            schema = self.values(root, ('schema',)).get('schema', '')
+            require(schema == desc['schema'], 'source artifact schema')
+            self.schemas[artifact] = schema
+        return self.schemas[artifact]
+
+    def baseline_references(self, desc):
+        artifact = desc['blob']
+        if artifact not in self.reference_indexes:
+            ordinal, expected = _BASE_BY_BLOB[artifact]
+            require(desc['ordinal'] == ordinal, 'source occurrence reference artifact order')
+            pairs = {}
+            for row in self.a.reference_rows(artifact):
+                ptr = row['ptr']
+                require(row['uid'] == g.occ(desc, ptr) and ptr not in pairs and len(pairs) < 10000,
+                        'source occurrence reference inventory')
+                pairs[ptr] = parse(row['links'])
+            require(g.digest(pairs) == expected, 'source occurrence reference inventory')
+            self.reference_indexes[artifact] = pairs
+        return self.reference_indexes[artifact]
+
+    def original_references(self, desc, occurrence, assessment, datum=None):
+        artifact, ptr = desc['blob'], occurrence['ptr']
+        baseline = artifact in _BASE_BY_BLOB
+        if baseline:
+            pairs = self.baseline_references(desc).get(ptr, [])
+        elif self.source_schema(desc) == _MEMBER:
+            data = self.source_data(desc)
+            if re.fullmatch(r'/cross/reviews/[0-9]+', ptr):
+                pairs = [[0, g.at(data, ptr)['subject']]]
+            elif re.fullmatch(r'/instrument/(nodes|headings|case_law)/[0-9]+/(inbound_relations|outbound_relations)/[0-9]+', ptr):
+                if artifact not in self.member_edges:
+                    edges = data['instrument']['canonical_edges']
+                    index = {e['edge_id']: f'/instrument/canonical_edges/{i}' for i, e in enumerate(edges)}
+                    require(len(index) == len(edges), 'source occurrence reference member inventory')
+                    self.member_edges[artifact] = index
+                pairs = [[0, self.member_edges[artifact][g.at(data, ptr)['edge_id']]]]
+            else:
+                pairs = []
+        else:
+            if datum is None and 'source_occurrence_references' in occurrence['names']:
+                datum = self.source_row(occurrence)
+            pointers = datum.get('source_occurrence_references', []) if isinstance(datum, dict) else []
+            require(type(pointers) is list, 'source occurrence reference evidence')
+            if pointers:
+                require(g.at(self.source_data(desc), ptr)['source_occurrence_references'] == pointers,
+                        'source occurrence reference evidence')
+            pairs = [[0, target] for target in pointers]
+        require(assessment.get('links', []) == pairs, 'source occurrence reference assessment')
+        self.source_references(occurrence, pairs, local=None if baseline else desc)
+
+    def source_references(self, occurrence, pairs, *, local):
         require(parse(occurrence['links']) == pairs, 'source occurrence reference declaration')
         targets = []
         for ordinal, ptr in pairs:
             require(type(ordinal) is int and ordinal >= 0 and type(ptr) is str, 'source occurrence reference locator')
-            desc = local if local is not None and ordinal == 0 else self.a.file(ordinal)
+            if local is None:
+                desc = self.a.file(ordinal)
+                require(ordinal < len(_BASE_REFERENCES) and desc['blob'] == _BASE_REFERENCES[ordinal][0],
+                        'source occurrence reference baseline target')
+            else:
+                require(ordinal == 0, 'source occurrence reference member locator')
+                desc = local
             require(desc is not None and desc['uid'] == 'file:' + desc['blob'], 'source occurrence reference artifact')
             targets.append(self.occurrence(desc['blob'], ptr)['uid'])
         self.links(occurrence['uid'], 'REFERS_TO', targets, 'source occurrence reference links')
@@ -204,15 +312,14 @@ class Replay:
     def member_reviews(self, desc, occurrence, datum, revision):
         artifact, ptr = desc['blob'], occurrence['ptr']
         reports = sorted(self.member_records(artifact).get(ptr, []), key=lambda x: x[1]['round'])
-        verdicts = {'edges': 'accepted', 'pairs': 'assessed', 'unresolved': 'withheld', 'rejected': 'rejected'}
         match = re.fullmatch(r'/cross/(edges|pairs|unresolved|rejected)/[0-9]+', ptr)
         require([p['round'] for _, p in reports] == ([1, 2] if match else []), 'source member review coverage')
         expected = []
         run = self.analysis(desc)
         for origin, report in reports:
-            require(report['row_sha256'] == g.digest(datum) and report['decision'] == verdicts[match[1]],
+            require(report['row_sha256'] == g.digest(datum) and report['decision'] == _MEMBER_VERDICTS[match[1]],
                     'source member review subject')
-            self.source_references(origin, {'links': [[0, ptr]]}, local=desc)
+            self.source_references(origin, [[0, ptr]], local=desc)
             rid = 'review:' + origin['uid']
             self.decision(run, rid, origin_edge=True, origin=origin['uid'], revision=revision, details=enc(report))
             expected.append(rid)
@@ -351,7 +458,7 @@ class Replay:
         self.links(origin, 'ANALYSIS', [], 'source analysis occurrence path')
         assessment = parse(assertion['assessment'])
         require(parse(occurrence['assessment']) == assessment, 'source occurrence assessment')
-        self.source_references(occurrence, assessment, local=desc if desc.get('schema') == 'akn4eu/change@1' else None)
+        self.original_references(desc, occurrence, assessment, datum)
         reasons = []
         if occurrence['reasoning']:
             rid = 'reason:' + origin
@@ -439,3 +546,57 @@ class Replay:
         self.links(uid, 'REVIEW', reviews, 'revision review inventory')
         return dict(anchors=anchors, rationales=self.support('Rationale', uid, [rid]),
                     reviews=self.support('ReviewDecision', uid, reviews, owned))
+
+
+def audit_sources(graph):
+    """Verify source references and standalone decisions at native reopen."""
+    access = GraphAccess(graph)
+    replay = Replay(access, [])
+    standalone = set()
+    assertion_reviews = {t for s, kind, t, _ in graph.edges if kind == 'REVIEW'
+                         and graph.nodes[s][0] == 'RelationAssertion'}
+    for label, desc in graph.nodes.values():
+        if label != 'SourceArtifact':
+            continue
+        artifact = desc['blob']
+        baseline = replay.baseline_references(desc) if artifact in _BASE_BY_BLOB else {}
+        member = replay.source_schema(desc) == _MEMBER
+        if member:
+            data = replay.source_data(desc)
+            subjects = set()
+            for group in _MEMBER_VERDICTS:
+                for i, datum in enumerate(data['cross'][group]):
+                    ptr = f'/cross/{group}/{i}'
+                    subjects.add(ptr)
+                    row = replay.occurrence(artifact, ptr)
+                    revision = row.get('revision', '')
+                    if group in ('pairs', 'rejected'):
+                        require(not revision, 'source member review subject unexpectedly has an assertion')
+                    else:
+                        require(replay.node('RelationAssertion', revision)['origin'] == row['uid'],
+                                'source member review subject assertion')
+                    ids = replay.member_reviews(desc, row, datum, revision)
+                    if not revision:
+                        standalone.update(ids)
+            require(set(replay.member_records(artifact)) == subjects, 'source member review inventory')
+        for occurrence in access.occurrences[artifact]:
+            ptr = occurrence['ptr']
+            if occurrence.get('overlay') or ptr.startswith(('/@revision/', '/@judgment/')):
+                continue
+            if ('assessment' in occurrence or ptr in baseline or occurrence['links'] != '[]'
+                    or 'source_occurrence_references' in occurrence['names']):
+                assessment = parse(occurrence.get('assessment', '{}'))
+                if occurrence.get('revision'):
+                    assertion = replay.node('RelationAssertion', occurrence['revision'])
+                    require(assertion['origin'] == occurrence['uid'] and parse(assertion['assessment']) == assessment,
+                            'source occurrence assessment')
+                replay.original_references(desc, occurrence, assessment)
+            if member and re.fullmatch(r'/cross/reviews/[0-9]+', ptr):
+                continue  # These decisions were replayed against their subjects above.
+            if occurrence['status'] in ('review', 'historical') and not occurrence.get('revision'):
+                rid = 'review:' + occurrence['uid']
+                replay.decision(replay.analysis(desc), rid, origin_edge=True, origin=occurrence['uid'],
+                                revision='', details=enc(replay.source_row(occurrence)))
+                standalone.add(rid)
+    require(not standalone.intersection(assertion_reviews), 'source decision unexpectedly linked to assertion')
+    require(set(access.records('ReviewDecision', '')) == standalone, 'source standalone decision inventory')
