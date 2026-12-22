@@ -20,7 +20,8 @@ def inherited_text(G):
     """
     records = {}
     for uid, (label, row) in G.nodes.items():
-        if label in ('JudicialDecision', 'Rationale', 'EvidenceAnchor', 'SourceArtifact'):
+        if (label in ('JudicialDecision', 'Rationale', 'EvidenceAnchor', 'SourceArtifact') or
+                (label == 'LegalUnit' and (row.get('ecli') or row['type'] in ('case_law', 'judicial_decision')))):
             records[uid] = label, g.enc(row)
         elif label == 'Occurrence':
             records[uid] = (label, row['artifact'], row['ptr'], row['shape'],
@@ -79,6 +80,15 @@ def translations(G, notes):
         seen.add((origin, field))
         output.append(dict(row, kind='commentary_translation', source_language='de', target_language='en'))
     return output
+
+
+def check_translation_annotations(G, notes, details):
+    """Require the exact annotation inventory implied by the reviewed notes."""
+    expected = translations(G, notes)
+    g.require(('editorial_translations' in details) == bool(expected) and
+              details.get('editorial_translations', []) == expected,
+              'editorial translation readback drift')
+
 
 def convert(value):
     if not value:return value
