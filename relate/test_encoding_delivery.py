@@ -101,6 +101,33 @@ class EncodingScreen(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, ERROR):
                             screen(wrapped)
 
+    def test_individually_encoded_phrase_components_across_surfaces(self):
+        screen = release._delivery_screen(['ALPHA OMEGA'])
+        alpha = base64.b64encode(b'ALPHA').decode()
+        omega = base64.b64encode(b'OMEGA').decode()
+        for allowed, value in (
+            (False, 'ALPHA OMEGA'),
+            (False, b64('ALPHA OMEGA')),
+            (False, f'{alpha} {omega}'),
+            (False, f'{alpha}\tOMEGA'),
+            (False, f'ALPHA&emsp;{b64("OMEGA")}'),
+            (False, f'%41LPHA&#10;{omega}'),
+            (True, f'{alpha} {b64("OMIKRON")}'),
+            (True, f'{alpha}, {omega}'),
+            (True, f'{alpha} and {omega}'),
+            (True, f'X{alpha} {omega}'),
+        ):
+            for surface, wrapped in (('text', value), ('bytes', value.encode()),
+                                     ('binary', b'\x00' + value.encode() + b'\x00'),
+                                     ('nested', {'outer': [value]})):
+                with self.subTest(value=value, surface=surface, allowed=allowed):
+                    if allowed:
+                        screen(wrapped, binary=surface == 'binary')
+                    else:
+                        with self.assertRaisesRegex(ValueError, ERROR):
+                            screen(wrapped, binary=surface == 'binary')
+        screen({'first': alpha, 'second': omega})  # no assembly across fields
+
 
 class EncodingDelivery(unittest.TestCase):
     def setUp(self):
@@ -195,6 +222,33 @@ class EncodingDelivery(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, ERROR):
                             release.check_delivery(path, fp, meta, protected=protected)
+
+    def test_individually_encoded_phrase_is_rejected_in_candidate_and_download(self):
+        protected = ['ALPHA OMEGA']
+        for place in ('document', 'prefix'):
+            for kind, allowed, value in (
+                ('split', False, ' '.join(base64.b64encode(word).decode() for word in (b'ALPHA', b'OMEGA'))),
+                ('mixed', False, f'%41LPHA&emsp;{b64("OMEGA")}'),
+                ('nearby', True, f'{b64("ALPHA")} {b64("OMIKRON")}'),
+            ):
+                with self.subTest(place=place, kind=kind):
+                    graph, fp, desc, doc = source_graph(value, place=place)
+                    out = self.root / f'{place}-{kind}'
+                    with redirect_stdout(io.StringIO()):
+                        meta = release.assemble(graph, out, OP, None, OP, 'd' * 40, fp)
+                    candidate = out / meta['name']
+                    raw = candidate.read_bytes()
+                    download = self.download_offline(candidate, meta, f'{place}-{kind}-copy')
+                    self.assertEqual(download.read_bytes(), raw)
+                    for path in (candidate, download):
+                        with self.subTest(path=path.name):
+                            if allowed:
+                                release.check_delivery(path, fp, meta, protected=protected)
+                                restored, material = g.recover(path)
+                                self.assertEqual(g.raw(restored[0], material[0]), g.raw(desc, doc))
+                            else:
+                                with self.assertRaisesRegex(ValueError, ERROR):
+                                    release.check_delivery(path, fp, meta, protected=protected)
 
     def test_recovered_document_has_its_own_screen(self):
         graph, fp, _, _ = source_graph(QUOTE)
