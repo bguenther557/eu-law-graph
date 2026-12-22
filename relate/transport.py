@@ -11,6 +11,11 @@ FLOW = '.github/workflows/akn4eu-release.yml'
 COMMON = frozenset('operation expected phase head expires pointer request'.split())
 CHECK = frozenset('check_run check_ticket artifact archive candidate'.split())
 ACTIVATION = frozenset('publish_run publish_ticket release manifest'.split())
+SEND_POLICY = 'outbound@1'
+SEND_MARKER = 'Mutation sent: '
+MUTATIONS = {'stage': ('stage',), 'activate': ('activate',),
+             'publish': ('draft', 'asset:changes.md', 'asset:eu-law-graph.rl', 'asset:qa.json',
+                         'asset:manifest.json', 'publish')}
 
 
 def need(ok, msg):
@@ -53,13 +58,52 @@ def live(expires, now=None):
     return deadline
 
 
+def send_fields(data):
+    if 'send_policy' not in data:
+        return {}
+    need(data['send_policy'] == SEND_POLICY, 'unknown send policy')
+    return {'send_policy': SEND_POLICY}
+
+
+def send_stamp(fields, ticket, action, now=None):
+    """Use the sender's UTC clock at the prepared outbound call, not dispatch time."""
+    need(send_fields(fields) and hexed(ticket) and action in MUTATIONS[fields['phase']],
+         'current mutation authorization required')
+    now = dt.datetime.now(dt.timezone.utc) if now is None else now
+    stamp = now.isoformat()
+    live(fields['expires'], instant(stamp))
+    return dict(ticket=ticket, action=action, sent_at=stamp)
+
+
+def verify_sends(fields, ticket, sends, *, lower=None, upper=None):
+    need(send_fields(fields) and type(sends) is list and sends, 'missing mutation send evidence')
+    order = MUTATIONS[fields['phase']]
+    previous = lower
+    actions = []
+    for row in sends:
+        need(type(row) is dict and set(row) == {'ticket', 'action', 'sent_at'} and
+             row['ticket'] == ticket and row['action'] in order, 'mutation send evidence differs from ticket')
+        sent = instant(row['sent_at'])
+        live(fields['expires'], sent)
+        # GitHub run metadata is ordinarily only second-resolution.
+        need((previous is None or previous <= sent) and
+             (upper is None or sent.replace(microsecond=0) <= upper), 'mutation send outside run or intent')
+        actions.append(order.index(row['action']))
+        previous = sent
+    need(actions == sorted(set(actions)) and actions[-1] == len(order)-1,
+         'missing, repeated or out-of-order final mutation')
+    return previous
+
+
 def bind(fields):
     """The title and every verified job log commit to the actual dispatch inputs."""
     phase = fields.get('phase')
     need(phase in ('check', 'publish', 'activate'), 'invalid phase')
     expected = COMMON | (CHECK if phase != 'check' else set()) | (ACTIVATION if phase == 'activate' else set())
+    if phase != 'check':
+        expected = expected | send_fields(fields).keys()
     need(set(fields) == expected, 'dispatch fields')
-    for key in expected - {'phase', 'expires'}:
+    for key in expected - {'phase', 'expires', 'send_policy'}:
         value = fields[key]
         if key in {'check_run', 'publish_run', 'release', 'artifact'}:
             ok = positive(value)
@@ -79,7 +123,7 @@ def check_fields(fields):
 
 
 def publish_fields(fields):
-    return dict({k: fields[k] for k in COMMON | CHECK}, phase='publish')
+    return dict({k: fields[k] for k in COMMON | CHECK}, phase='publish', **send_fields(fields))
 
 
 def checked_file(p):
