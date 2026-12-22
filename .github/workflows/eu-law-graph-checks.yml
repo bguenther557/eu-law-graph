@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       expected:
-        description: Exact main commit to test
+        description: Exact main or maintenance commit to test
         type: string
         required: true
 permissions: {}
@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   contracts:
-    if: github.repository == 'bguenther557/eu-law-graph' && github.repository_id == '1312709195' && github.actor == 'bguenther557' && github.ref == 'refs/heads/main' && inputs.expected == github.sha
+    if: github.repository == 'bguenther557/eu-law-graph' && github.repository_id == '1312709195' && github.actor == 'bguenther557' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/fix/release-control-')) && inputs.expected == github.sha && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

@@ -1,5 +1,5 @@
 name: EU Law Graph release
-run-name: EU Law Graph ${{ inputs.operation }} · ${{ inputs.phase }}
+run-name: EU Law Graph ${{ inputs.operation }} · ${{ inputs.phase }} · ${{ inputs.ticket }}
 on:
   workflow_dispatch:
     inputs:
@@ -12,16 +12,19 @@ on:
         type: string
         required: true
       phase:
-        description: Check only, or prepare a release for separate verified activation
+        description: Stage one prepared file, check, publish the checked bytes, or activate
         type: choice
-        options: [check, publish]
+        options: [stage, check, publish, activate]
         required: true
         default: check
-      check_run:
-        description: For publish only, the verified check run on this exact revision
+      dispatch:
+        description: Canonical dispatch contract (pinned head/pointer, deadline and evidence)
         type: string
-        required: false
-        default: ''
+        required: true
+      ticket:
+        description: SHA-256 commitment to the complete dispatch contract
+        type: string
+        required: true
 permissions: {}
 concurrency:
   group: akn4eu-publisher
@@ -30,28 +33,28 @@ env:
   OP: ${{ inputs.operation }}
   EXPECTED: ${{ inputs.expected }}
   PHASE: ${{ inputs.phase }}
-  CHECK_RUN: ${{ inputs.check_run }}
+  # Stage metadata is read from the dispatch event, not printed in step env.
+  DISPATCH: ${{ inputs.phase != 'stage' && inputs.dispatch || '' }}
+  TICKET: ${{ inputs.ticket }}
   PYTHONHASHSEED: '0'
   PYTHONNOUSERSITE: '1'
 jobs:
   build:
-    if: github.repository == 'bguenther557/eu-law-graph' && github.repository_id == '1312709195' && github.actor == 'bguenther557' && github.ref == 'refs/heads/main'
+    if: inputs.phase == 'check' && github.repository == 'bguenther557/eu-law-graph' && github.repository_id == '1312709195' && github.actor == 'bguenther557' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
-      actions: read
     outputs:
       candidate: ${{ steps.seal.outputs.candidate }}
       archive: ${{ steps.upload.outputs.artifact-digest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-      - name: Require reviewed Node 24 actions and an eligible check for publication
-        env:
-          CHECK_TOKEN: ${{ github.token }}
+      - name: Require reviewed Node 24 actions and a live request ticket
         run: |
           set -euo pipefail
           python3 -I relate/action_guard.py
@@ -106,10 +109,17 @@ jobs:
           compression-level: 0
           retention-days: 1
   transfer:
+    if: >-
+      ${{ !cancelled() && github.repository == 'bguenther557/eu-law-graph' &&
+          github.repository_id == '1312709195' && github.actor == 'bguenther557' &&
+          github.ref == 'refs/heads/main' &&
+          ((inputs.phase == 'check' && needs.build.result == 'success') ||
+           (inputs.phase == 'publish' && needs.build.result == 'skipped')) }}
     needs: build
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -117,26 +127,39 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
           sparse-checkout: |
+            .github/workflows
             relate
             requests
             docs/releases
+      - name: Require reviewed runtime, exact run and artifact origin
+        env:
+          CHECK_TOKEN: ${{ github.token }}
+        run: python3 -I relate/action_guard.py
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: reviewed-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ inputs.phase == 'check' && needs.build.outputs.artifact || fromJSON(inputs.dispatch).artifact }}
+          run-id: ${{ inputs.phase == 'check' && github.run_id || fromJSON(inputs.dispatch).check_run }}
+          github-token: ${{ github.token }}
           path: incoming
           digest-mismatch: error
           skip-decompress: true
       - name: Verify the transfer and read only the four expected files
         env:
-          ARCHIVE_SHA256: ${{ needs.build.outputs.archive }}
-          CANDIDATE_SHA256: ${{ needs.build.outputs.candidate }}
+          ARCHIVE_SHA256: ${{ inputs.phase == 'check' && needs.build.outputs.archive || fromJSON(inputs.dispatch).archive }}
+          CANDIDATE_SHA256: ${{ inputs.phase == 'check' && needs.build.outputs.candidate || fromJSON(inputs.dispatch).candidate }}
+          ARTIFACT_ID: ${{ inputs.phase == 'check' && needs.build.outputs.artifact || fromJSON(inputs.dispatch).artifact }}
         run: python3 -I relate/publish.py --receive
       - name: Check downloaded bytes and reviewed operation without write access
         env:
-          CANDIDATE_SHA256: ${{ needs.build.outputs.candidate }}
+          CANDIDATE_SHA256: ${{ inputs.phase == 'check' && needs.build.outputs.candidate || fromJSON(inputs.dispatch).candidate }}
         run: python3 -I relate/publish.py --verify-only
   publish:
-    if: inputs.phase == 'publish' && github.repository == 'bguenther557/eu-law-graph' && github.repository_id == '1312709195' && github.actor == 'bguenther557' && github.ref == 'refs/heads/main'
+    if: >-
+      ${{ !cancelled() && github.repository == 'bguenther557/eu-law-graph' &&
+          github.repository_id == '1312709195' && github.actor == 'bguenther557' &&
+          github.ref == 'refs/heads/main' && needs.build.result == 'skipped' &&
+          ((inputs.phase == 'publish' && needs.transfer.result == 'success') ||
+           ((inputs.phase == 'activate' || inputs.phase == 'stage') && needs.transfer.result == 'skipped')) }}
     needs: [build, transfer]
     runs-on: ubuntu-24.04
     permissions:
@@ -149,22 +172,43 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
           sparse-checkout: |
+            .github/workflows
             relate
             requests
             docs/releases
+      - name: Require reviewed runtime and exact dispatch at the final runner
+        env:
+          CHECK_TOKEN: ${{ inputs.phase == 'publish' && github.token || '' }}
+        run: python3 -I relate/action_guard.py
+      - name: Stage a single prepared public file with branch and pointer CAS
+        if: inputs.phase == 'stage'
+        env:
+          STAGE_TOKEN: ${{ github.token }}
+        run: python3 -I relate/stage_action.py
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.phase == 'publish'
         with:
-          name: reviewed-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ fromJSON(inputs.dispatch).artifact }}
+          run-id: ${{ fromJSON(inputs.dispatch).check_run }}
+          github-token: ${{ github.token }}
           path: incoming
           digest-mismatch: error
           skip-decompress: true
       - name: Verify the transfer and read only the four expected files
+        if: inputs.phase == 'publish'
         env:
-          ARCHIVE_SHA256: ${{ needs.build.outputs.archive }}
-          CANDIDATE_SHA256: ${{ needs.build.outputs.candidate }}
+          ARCHIVE_SHA256: ${{ fromJSON(inputs.dispatch).archive }}
+          CANDIDATE_SHA256: ${{ fromJSON(inputs.dispatch).candidate }}
+          ARTIFACT_ID: ${{ fromJSON(inputs.dispatch).artifact }}
         run: python3 -I relate/publish.py --receive
       - name: Verify and publish a single bound release without moving current.json
+        if: inputs.phase == 'publish'
         env:
-          CANDIDATE_SHA256: ${{ needs.build.outputs.candidate }}
+          CANDIDATE_SHA256: ${{ fromJSON(inputs.dispatch).candidate }}
           RELEASE_TOKEN: ${{ github.token }}
         run: python3 -I relate/publish.py
+      - name: Activate the verified immutable release with branch and pointer CAS
+        if: inputs.phase == 'activate'
+        env:
+          RELEASE_TOKEN: ${{ github.token }}
+        run: python3 -I relate/publish.py --activate

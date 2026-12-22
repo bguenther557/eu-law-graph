@@ -1,4 +1,4 @@
-"""Deterministic English editorial layer for the fixed migration baseline only."""
+"""Historical edition replay and reviewed, separate commentary translations."""
 from pathlib import Path
 import graph as g
 
@@ -6,6 +6,89 @@ DIGEST='6adab8c9456970656df28261fc09d3cb8d82260c8aa463efc6a4801ff86b2654'
 raw=Path(__file__).with_name('editorial.json').read_bytes()
 g.require(g.sha(raw)==DIGEST,'editorial manifest drift')
 EDITS=g.parse(raw)
+
+TRANSLATION_HEADING = '## Editorial translations (German to English)'
+_TRANSLATION_FIELDS = {'origin', 'field', 'original_sha256', 'text'}
+
+
+def inherited_text(G):
+    """Snapshot immutable text and provenance, including encoded nested fields.
+
+    Occurrences include mirrors and unresolved targets without a judicial edge.
+    Do not include dispositions: an explicit legal revision may retire an edge,
+    but even then its prior reasoning, sources and quotations are immutable.
+    """
+    records = {}
+    for uid, (label, row) in G.nodes.items():
+        if (label in ('JudicialDecision', 'Rationale', 'EvidenceAnchor', 'SourceArtifact') or
+                (label == 'LegalUnit' and (row.get('ecli') or row['type'] in ('case_law', 'judicial_decision')))):
+            records[uid] = label, g.enc(row)
+        elif label == 'Occurrence':
+            records[uid] = (label, row['artifact'], row['ptr'], row['shape'],
+                            tuple(row['names']), tuple(row['cells']), row.get('reasoning'), row.get('why'))
+        elif label == 'RelationAssertion':
+            records[uid] = (label, *(row.get(k) for k in ('origin', 'src', 'dst', 'details',
+                            'reasoning', 'assessment', 'gap', 'content_sha256', 'edition_content_sha256')))
+    return records
+
+
+def translations(G, notes):
+    """Resolve explicit translation selections against the unmodified predecessor.
+
+    A fenced JSON array under TRANSLATION_HEADING in the reviewed batch notes
+    carries each selector, original SHA-256 and exact English text. Using notes
+    keeps the selection inside the existing order, aggregate QA and replay wire
+    format. The result is a Change annotation, never a quote or a source edit.
+    """
+    lines = notes.split('\n')
+    positions = [i for i, line in enumerate(lines) if line == TRANSLATION_HEADING]
+    if not positions:
+        return []
+    g.require(len(positions) == 1, 'duplicate editorial translation section')
+    tail = lines[positions[0] + 1:]
+    g.require(tail[:2] == ['', '```json'] and '```' in tail[2:], 'editorial translation block')
+    rows = g.parse('\n'.join(tail[2:tail.index('```', 2)]))
+    g.require(type(rows) is list and rows, 'editorial translations must be a nonempty array')
+    files = {r['blob'] for r in g.locked()}
+    german_cases = {uid: p['origin'] for uid, (label, p) in G.nodes.items()
+                    if label == 'JudicialDecision' and p['ecli'].startswith('ECLI:DE:')}
+    decision_origins = set(german_cases.values())
+    units = {t for s, k, t, _ in G.edges if k == 'UNIT' and s in german_cases}
+    output = []
+    seen = set()
+    for row in rows:
+        g.require(type(row) is dict and row.keys() == _TRANSLATION_FIELDS and
+                  all(type(value) is str for value in row.values()), 'editorial translation fields')
+        origin, field = row['origin'], row['field']
+        label, cell = G.nodes.get(origin, (None, {}))
+        g.require(label == 'Occurrence' and cell['artifact'] in files and cell['shape'] == 'object' and
+                  (origin, field) not in seen, 'invalid or duplicate editorial translation origin')
+        if origin in decision_origins:
+            allowed = {'holding', 'procedural_posture', 'later_history'}
+        else:
+            kind, assertion = G.nodes.get(cell.get('revision'), (None, {}))
+            g.require(kind == 'RelationAssertion' and assertion['origin'] == origin and
+                      (assertion['src'] in units or assertion['dst'] in units), 'not German judicial commentary')
+            allowed = {'holding', 'procedural_posture', 'reasoning'}
+        g.require(field in allowed and field in cell['names'], 'not an editorial commentary field')
+        raw_cell = cell['cells'][cell['names'].index(field)]
+        original = g.parse(raw_cell) if raw_cell else None
+        digest = row['original_sha256']
+        g.require(type(original) is str and g.sha(original) == digest and
+                  EDITS.get(digest) == row['text'] and original != row['text'],
+                  'editorial translation is not bound to the predecessor and catalog')
+        seen.add((origin, field))
+        output.append(dict(row, kind='commentary_translation', source_language='de', target_language='en'))
+    return output
+
+
+def check_translation_annotations(G, notes, details):
+    """Require the exact annotation inventory implied by the reviewed notes."""
+    expected = translations(G, notes)
+    g.require(('editorial_translations' in details) == bool(expected) and
+              details.get('editorial_translations', []) == expected,
+              'editorial translation readback drift')
+
 
 def convert(value):
     if not value:return value
@@ -44,6 +127,7 @@ def verify(y,x,original,source):
     g.require(g.payload(project(pub))==g.payload(y) and x['prefix']==convert(original['prefix']) and x['suffix']==convert(original['suffix']) and g.sha(g.raw(x,y))==x['edition_sha256'],'editorial reconstruction mismatch')
 
 def apply(G):
+    """Replay the fixed v1.0.1 editorial edition; not for new publications."""
     fixed={r['blob'] for r in g.locked()};files=[p for l,p in G.nodes.values() if l=='SourceArtifact' and p['blob'] in fixed]
     if not files:return
     g.require(len(files)==len(fixed),'incomplete baseline')

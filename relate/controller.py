@@ -5,7 +5,7 @@ import graph as g, release, reader, successor
 
 def recover_order(G, op, actual, ledgers):
     """Reconstruct one exact public order, including both reviewed event streams."""
-    import batch, delta
+    import batch, delta, public_view
     change = G.nodes['change:' + op][1]
     data = g.parse(change['details'])
     g.require(op in ledgers and all(x['operation_id'] in actual for x in data['members']),
@@ -17,6 +17,7 @@ def recover_order(G, op, actual, ledgers):
     g.require(g.digest(request) == data['request_sha256'] and delta.digest(request, 'operation_id') == op
               and batch.documents(request) == data['documents']
               and batch.revision_scopes(ledgers[op]) == data['revision_scopes'], 'batch order readback drift')
+    public_view.check_translation_annotations(G, request['notes'], data)
     return request
 
 def prepare(db,request,out,manifest=None):

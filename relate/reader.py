@@ -196,6 +196,7 @@ class Reader:
         self._logical = m['logical_sha256']
         self._operation = m['operation_id']
         self._predecessor = m['predecessor']
+        self._provenance = None
         self._db = relate.connect(str(path), read_only=True, create='must_exist')
         try:
             self._db.statement_timeout = 30
@@ -224,6 +225,7 @@ class Reader:
         self.close()
 
     def close(self):
+        self._provenance = None
         if self._db is not None:
             self._db.close()
             self._db = None
@@ -261,15 +263,16 @@ class Reader:
                     has_more=more, next_offset=offset + limit if more else None,
                     items=[row['p'] for row in rows])
 
-    def _check_projections(self, items):
+    def _check_projections(self, items, *, include_unconfirmed=False):
         expected = sorted((x['uid'], x['kind'], x['src'], x['dst'])
                           for x in items if x['status'] == 'confirmed')
-        if not expected:
+        ids = [x['uid'] for x in items] if include_unconfirmed else [x[0] for x in expected]
+        if not ids:
             return
         edges = self._rows('MATCH (s:LegalUnit)-[p:CANONICAL_RELATION]->(t:LegalUnit) '
                            'WHERE p.revision IN $ids RETURN p.revision AS uid, p.kind AS kind, '
                            's.uid AS src, t.uid AS dst LIMIT $guard',
-                           ids=[x[0] for x in expected], guard=len(expected) + 1)
+                           ids=ids, guard=len(expected) + 1)
         if sorted((x['uid'], x['kind'], x['src'], x['dst']) for x in edges) != expected:
             raise ValueError('Confirmed assertions do not match canonical projections')
 
@@ -327,15 +330,30 @@ class Reader:
         """Use a revision UID, not an unqualified legacy edge ID."""
         assertion = self._one('RelationAssertion', uid)
         assertion['details'] = _json(assertion['details'])
-        self._check_projections([assertion])
+        self._check_projections([assertion], include_unconfirmed=True)
         occurrence = self._one('Occurrence', assertion['origin'])
         occurrence['links'] = _json(occurrence['links'])
-        result = dict(logical_sha256=self._logical, assertion=assertion, occurrence=occurrence,
-                      anchors=self._support('EvidenceAnchor', uid),
-                      rationales=self._support('Rationale', uid),
-                      reviews=self._support('ReviewDecision', uid))
+        result = dict(logical_sha256=self._logical, assertion=assertion, occurrence=occurrence)
         event = assertion.get('revision_event', '')
-        if event.startswith('judgment-event:') or occurrence.get('ptr', '').startswith('/@judgment/'):
+        judicial = event.startswith('judgment-event:') or occurrence.get('ptr', '').startswith('/@judgment/')
+        if not judicial and (assertion['origin'].startswith('o:') or event.startswith('revision:')):
+            from provenance import Replay, ReaderAccess
+            from revisions import history
+            try:
+                if self._provenance is None:
+                    self._provenance = Replay(ReaderAccess(self), history(self))
+                replay = self._provenance
+                source = replay.node('Occurrence', assertion['origin'])
+                row = replay.node('RelationAssertion', uid)
+                support = replay.overlay(row, source) if event else replay.original(row, source)
+                result.update({k: [_details(p.copy()) for p in records] for k, records in support.items()})
+            except (KeyError, TypeError, IndexError, AttributeError) as exc:
+                raise ValueError('Missing or inconsistent assertion provenance') from exc
+        else:
+            result.update(anchors=self._support('EvidenceAnchor', uid),
+                          rationales=self._support('Rationale', uid),
+                          reviews=self._support('ReviewDecision', uid))
+        if judicial:
             self._judgment_support(result, event)
         return result
 

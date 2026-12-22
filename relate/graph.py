@@ -495,7 +495,10 @@ def open_graph(path):
         for x in rows(c,'MATCH (a)-[r]->(b) RETURN a.uid AS s,b.uid AS t,type(r) AS k,properties(r) AS p'):
             require(x['k'] in TYPES,'unknown predicate');g.link(x['s'],x['k'],x['t'],**x['p'])
     finally:c.close()
-    r=g.nodes['release'][1];require(r['schema']==SCHEMA and r['engine']==ENGINE and r['logical_sha256']==g.fingerprint() and 'change:'+r['operation_id'] in g.nodes and sum(1 for l,_ in g.nodes.values() if l=='Release')==1,'release drift');audit(g);reviewed_rows(g);return g
+    r=g.nodes['release'][1];require(r['schema']==SCHEMA and r['engine']==ENGINE and r['logical_sha256']==g.fingerprint() and 'change:'+r['operation_id'] in g.nodes and sum(1 for l,_ in g.nodes.values() if l=='Release')==1,'release drift');audit(g);reviewed_rows(g)
+    from provenance import audit_sources
+    audit_sources(g)
+    return g
 
 def current_view(g,m,d):
     """Derived corpus ledger. Historical claims retain their original IDs separately."""
