@@ -134,6 +134,8 @@ def main():
     env = os.environ
     verify_workflow(Path(FLOW).read_bytes(), now.date())
     fields = require_ticket(env, now=now)
+    if fields['phase'] != 'check' and not WIRE['send_fields'](fields):
+        raise ValueError('Historical dispatch is read-only')
     if fields['phase'] == 'publish':
         verify_artifact(env, fields, now, lambda path: api_read(env, path))
     if fields['phase'] != 'stage':
