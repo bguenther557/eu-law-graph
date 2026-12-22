@@ -2,7 +2,7 @@
 import base64
 import datetime as dt
 import os,re,json,hashlib,urllib.request,urllib.error,sys,runpy
-from http.client import IncompleteRead
+from http.client import HTTPException
 from pathlib import Path
 WIRE = runpy.run_path(str(Path(__file__).resolve().with_name('transport.py')))
 REPO='bguenther557/eu-law-graph'
@@ -159,17 +159,19 @@ def admit(p,r):
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):raise ValueError('unexpected API redirect')
 
-def send_budget(fields, seconds, now=None):
-    # Reserve the full request budget plus queue/clock margin. GitHub does
-    # not offer a conditional timestamp on these mutations. A timeout is
-    # never proof of non-execution; verify the provider's recorded time too.
-    now = now or dt.datetime.now(dt.timezone.utc)
-    remaining = (WIRE['live'](fields['expires'], now) - now).total_seconds()
-    need(remaining > seconds + 15, 'insufficient authorization time for remote effect')
-    return seconds
+def open_mutation(opener, request, fields, action, timeout, sends):
+    # Payload, opener and all prerequisite reads are complete. No logging or
+    # other I/O between the runner's clock sample and the outbound call.
+    stamp = WIRE['send_stamp'](fields, os.environ['TICKET'], action)
+    try:
+        with opener.open(request,timeout=timeout) as response:
+            return json.load(response)
+    finally:
+        sends.append(stamp)
+        print(WIRE['SEND_MARKER'] + fmt(stamp), flush=True)
 
 
-def api(path,method='GET',obj=None,asset=None):
+def api(path,method='GET',obj=None,asset=None,*,sends=None):
     check_env(os.environ)
     headers={'Authorization':'Bearer '+os.environ['RELEASE_TOKEN'],'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','Content-Type':'application/json'}
     link=ROOT+path;data=fmt(obj).encode() if obj is not None else None
@@ -177,13 +179,21 @@ def api(path,method='GET',obj=None,asset=None):
         need(asset.name in ASSETS+('manifest.json',) and re.fullmatch(r'/releases/[0-9]+/assets',path),'upload scope')
         link='https://uploads.github.com/repos/'+REPO+path+'?name='+asset.name
         headers['Content-Type']='application/octet-stream';data=asset.read_bytes()
-    timeout = 240
-    if method != 'GET':
-        fields = policy()['require_ticket'](os.environ)
-        need(fields['phase'] == 'publish', 'release write only during publication')
-        timeout = send_budget(fields, 240 if asset else 30)
     req=urllib.request.Request(link,data=data,headers=headers,method=method)
-    with urllib.request.build_opener(NoRedirect()).open(req,timeout=timeout) as r:return json.load(r)
+    opener = urllib.request.build_opener(NoRedirect())
+    if method == 'GET':
+        with opener.open(req,timeout=240) as r:return json.load(r)
+    fields = policy()['require_ticket'](os.environ)
+    need(fields['phase'] == 'publish' and sends is not None, 'release write only during publication')
+    if method == 'POST' and asset:
+        action = 'asset:' + asset.name
+    elif method == 'POST' and path == '/releases' and obj['draft'] is True:
+        action = 'draft'
+    elif method == 'PATCH' and re.fullmatch(r'/releases/[0-9]+',path) and obj['draft'] is False:
+        action = 'publish'
+    else:
+        raise ValueError('unexpected release mutation')
+    return open_mutation(opener, req, fields, action, 240 if asset else 30, sends)
 
 # Physical edition only. The workflow input is NOT a legal operation ID.
 # SHA-256 of the domain separator followed by the exact original current.json.
@@ -379,6 +389,8 @@ def main(verify_only=False):
         need('RELEASE_TOKEN' not in os.environ, 'unexpected write credential')
         print('Transfer verified:', p['size'], p['sha256'], p['logical_sha256'])
         return
+    need('TICKET' in os.environ and WIRE['send_fields'](fields), 'historical publication is read-only')
+    sends = []
     tag = p['tag']
     target = dict(tag_name=tag, target_commitish=commit, name='EU Law Graph · ' + tag, body=body)
     publication_guard(commit)
@@ -388,7 +400,7 @@ def main(verify_only=False):
         need(existing is None, 'tag already exists without the reviewed release')
         fresh_head(commit)
         rel = api('/releases', 'POST', dict(target, draft=True, prerelease=False,
-                                             make_latest='false', generate_release_notes=False))
+                                             make_latest='false', generate_release_notes=False), sends=sends)
         need(rel['draft'] is True, 'expected a draft')
     rid, draft = rel['id'], rel['draft']
     release_identity(rel, rid, target, draft)
@@ -400,7 +412,7 @@ def main(verify_only=False):
     if missing:
         need(draft and not any(a['name'] == 'manifest.json' for a in actual), 'incomplete sealed release')
         for name in missing:
-            api(path + '/assets', 'POST', asset=out/name)
+            api(path + '/assets', 'POST', asset=out/name, sends=sends)
     actual = release_identity(api(path), rid, target, draft)
     need(not remaining(meta, [a for a in actual if a['name'] != 'manifest.json']), 'incomplete draft')
     db_id = next(a['id'] for a in actual if a['name'] == ASSETS[0])
@@ -410,7 +422,7 @@ def main(verify_only=False):
     meta['manifest.json'] = {'size':len(b), 'sha256':sha(b)}
     for name in remaining(meta, actual):
         need(draft and name == 'manifest.json', 'draft incomplete')
-        api(path + '/assets', 'POST', asset=out/name)
+        api(path + '/assets', 'POST', asset=out/name, sends=sends)
     complete = release_identity(api(path), rid, target, draft)
     need(not remaining(meta, complete) and any(a['name'] == ASSETS[0] and a['id'] == db_id
                                               for a in complete), 'upload not verified')
@@ -418,8 +430,8 @@ def main(verify_only=False):
         need(tag_commit(tag) is None, 'tag created during upload')
         publication_guard(commit)
         try:
-            api(path, 'PATCH', dict(draft=False, prerelease=False, make_latest='false'))
-        except (OSError, ValueError, IncompleteRead):
+            api(path, 'PATCH', dict(draft=False, prerelease=False, make_latest='false'), sends=sends)
+        except (OSError, ValueError, HTTPException):
             if api(path)['draft'] is not False:
                 raise
     readback = api(path)
@@ -427,16 +439,16 @@ def main(verify_only=False):
     need(not remaining(meta, live) and {a['name']:a['id'] for a in live} ==
          {a['name']:a['id'] for a in complete} and tag_commit(tag) == commit,
          'publication or tag readback failed')
+    WIRE['verify_sends'](fields, os.environ['TICKET'], sends)
+    effected = effect_time(readback['published_at'])
     print('Release id', rid, 'logical', p['logical_sha256'], 'immutable', True, 'not activated')
     print('Published delivery:', fmt(dict(WIRE['checked_file'](p), release=rid, asset=db_id, manifest=sha(b))))
-    if 'TICKET' in os.environ:
-        print('Publication effected:', validate_effect_time(readback['published_at'], fields))
+    print('Publication effected:', effected)
 
 
-def validate_effect_time(value, fields):
+def effect_time(value):
     when = dt.datetime.fromisoformat(value.replace('Z','+00:00'))
-    need(when.tzinfo == dt.timezone.utc and when < WIRE['instant'](fields['expires']),
-         'remote effect is outside authorization')
+    need(when.tzinfo == dt.timezone.utc, 'invalid remote effect timestamp')
     return value
 
 
@@ -483,7 +495,7 @@ def published_manifest(fields, req):
     return raw
 
 
-def graphql_commit(fields, raw, ticket):
+def graphql_commit(fields, raw, ticket, sends):
     headline, body = WIRE['activation_message'](fields['operation'], ticket)
     mutation = 'mutation Activate($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }'
     variables = dict(input=dict(branch=dict(repositoryNameWithOwner=REPO, branchName='main'),
@@ -494,10 +506,10 @@ def graphql_commit(fields, raw, ticket):
     request = urllib.request.Request('https://api.github.com/graphql', data=payload, method='POST',
            headers={'Authorization': 'Bearer ' + os.environ['RELEASE_TOKEN'],
                     'Content-Type': 'application/json', 'Accept': 'application/vnd.github+json'})
-    policy()['require_ticket'](os.environ)
-    timeout = send_budget(fields, 30)
-    with urllib.request.build_opener(NoRedirect()).open(request, timeout=timeout) as reply:
-        result = json.load(reply)
+    opener = urllib.request.build_opener(NoRedirect())
+    need(policy()['require_ticket'](os.environ) == fields and fields['phase'] == 'activate' and
+         os.environ['TICKET'] == ticket, 'activation ticket differs at send')
+    result = open_mutation(opener, request, fields, 'activate', 30, sends)
     need(not result.get('errors'), 'GitHub rejected pointer CAS')
     commit = result['data']['createCommitOnBranch']['commit']['oid']
     need(WIRE['hexed'](commit, 40) and commit != fields['head'], 'no conditional commit returned')
@@ -513,18 +525,19 @@ def checked_activation(commit, fields, raw, ticket):
          and len(detail['files']) == 1 and detail['files'][0]['filename'] == 'current.json'
          and detail['files'][0]['status'] == 'modified' and detail['files'][0]['sha'] == WIRE['blob'](raw)
          and pointer_at(commit) == raw, 'activation parent, paths or bytes differ')
-    if 'expires' in fields:
-        validate_effect_time(detail['commit']['committer']['date'], fields)
-    return commit
+    return effect_time(detail['commit']['committer']['date'])
 
 
 def activate_pointer(fields, raw, ticket):
     """Use GitHub's server-side branch precondition, not the preflight GET, as the lock."""
     fresh_head(fields['head'])
     need(WIRE['blob'](pointer_at(fields['head'])) == fields['pointer'], 'pinned pointer differs')
+    sends = []
     try:
-        result = graphql_commit(fields, raw, ticket)
-    except (OSError, ValueError, KeyError, TypeError, IncompleteRead):
+        result = graphql_commit(fields, raw, ticket, sends)
+    except (OSError, ValueError, KeyError, TypeError, HTTPException):
+        if not sends:
+            raise
         # A lost response is not a rejection. Follow the pointer's own history
         # at a pinned tip; an unrelated follow-up commit is not the activation.
         result = api('/commits/main')['sha']
@@ -533,7 +546,9 @@ def activate_pointer(fields, raw, ticket):
             need(isinstance(rows,list) and len(rows)==1 and WIRE['hexed'](rows[0]['sha'],40),
                  'ambiguous pointer history')
             result = rows[0]['sha']
-    return checked_activation(result, fields, raw, ticket)
+    WIRE['verify_sends'](fields, ticket, sends)
+    print('Activation effected:', checked_activation(result, fields, raw, ticket))
+    return result
 
 
 def activate():

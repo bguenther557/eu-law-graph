@@ -26,19 +26,21 @@ class Transport(unittest.TestCase):
         invalid_commit = 'activation parent, paths or bytes differ'
         for mode, error in (('success',None),('same-pointer-race',invalid_commit),('lost-response',None),
                             ('lost-later',None),('truncated-later',None),
-                            ('truncated-late','outside authorization'),('extra-path',invalid_commit)):
+                            ('truncated-late',None),('queued-expired','expired'),('extra-path',invalid_commit)):
             with self.subTest(mode=mode):
                 api = FakeActions(mode)
                 with patch.object(publish,'api',api.rest),patch.object(publish,'policy',lambda:{'require_ticket':lambda _:api.fields}), \
                         patch.object(publish.urllib.request,'build_opener',return_value=api), \
-                        patch.dict(os.environ,RELEASE_TOKEN='fixture'):
+                        patch.dict(os.environ,RELEASE_TOKEN='fixture',TICKET=api.ticket), \
+                        patch.dict(publish.WIRE,send_stamp=lambda fields,ticket,action: transport.send_stamp(
+                            fields,ticket,action,api.instant)):
                     if error is None:
                         self.assertEqual(publish.activate_pointer(api.fields,api.new,api.ticket),api.accepted)
                     else:
                         with self.assertRaisesRegex(ValueError,error):
                             publish.activate_pointer(api.fields,api.new,api.ticket)
-                self.assertEqual(api.calls,1)
-                self.assertEqual(api.effect,mode!='same-pointer-race')
+                self.assertEqual(api.calls,0 if mode=='queued-expired' else 1)
+                self.assertEqual(api.effect,mode not in ('same-pointer-race','queued-expired'))
                 if mode=='same-pointer-race':
                     self.assertEqual(api.pointer[api.head],api.old)
 
@@ -65,8 +67,9 @@ class Transport(unittest.TestCase):
                            name='EU Law Graph · '+p['tag'],body=body,assets=rows,immutable=False)
                 now = dt.datetime.now(dt.timezone.utc)
                 fields = dict(phase='publish',check_run='123',request=request_sha,candidate=transport.sha(candidate),
+                              send_policy=transport.SEND_POLICY,
                               expires=(now+dt.timedelta(minutes=5)).isoformat())
-                env = dict(RELEASE_TOKEN='fixture',TICKET='fixture',GITHUB_SHA=commit,OP=op,EXPECTED=expected,
+                env = dict(RELEASE_TOKEN='fixture',TICKET='e'*64,GITHUB_SHA=commit,OP=op,EXPECTED=expected,
                            CANDIDATE_SHA256=fields['candidate'],PHASE='publish',GITHUB_RUN_ATTEMPT='1',
                            GITHUB_ACTIONS='true',GITHUB_REPOSITORY=publish.REPO,GITHUB_REPOSITORY_ID='1312709195',
                            GITHUB_ACTOR='bguenther557',GITHUB_TRIGGERING_ACTOR='bguenther557',
@@ -107,24 +110,22 @@ class Transport(unittest.TestCase):
                      patch.object(publish,'verify_batch_delivery',return_value=(review,body)), \
                      patch.object(publish,'policy',return_value={'require_ticket':lambda _:fields,
                                                                  'verify_artifact':lambda *args:None}), \
+                     patch.dict(publish.WIRE,send_stamp=lambda fields,ticket,action: transport.send_stamp(fields,ticket,action,
+                         transport.instant(fields['expires'])-dt.timedelta(microseconds=1))), \
                      patch.object(publish.urllib.request,'build_opener') as opener:
                     opener.return_value.open.side_effect = open_response
-                    if mode == 'published':
+                    if mode != 'not applied':
                         publish.main()
                     else:
-                        error = IncompleteRead if mode == 'not applied' else ValueError
-                        with self.assertRaisesRegex(error,'IncompleteRead' if mode=='not applied' else 'outside authorization'):
+                        with self.assertRaises(IncompleteRead):
                             publish.main()
                 write = ('PATCH','/releases/22')
                 self.assertEqual([r for r in requests if r[0]!='GET'],[write])
                 self.assertIn(('GET','/releases/22'),requests[requests.index(write)+1:])
-                self.assertEqual('Publication effected:' in stdout.getvalue(),mode=='published')
+                self.assertEqual('Publication effected:' in stdout.getvalue(),mode!='not applied')
+                self.assertEqual(stdout.getvalue().count(transport.SEND_MARKER),1)
 
     def test_queued_expiry_is_exclusive(self):
-        now=dt.datetime.now(dt.timezone.utc)
-        for seconds in (30,240):
-            with self.assertRaisesRegex(ValueError,'insufficient'):
-                publish.send_budget({'expires':(now+dt.timedelta(seconds=seconds+15)).isoformat()},seconds,now)
         with tempfile.TemporaryDirectory() as td:
             root=Path(td); raw=b'{"predecessor":"fixture"}\n'; (root/'current.json').write_bytes(raw)
             end=dt.datetime(2027,1,1,12,tzinfo=dt.timezone.utc)
@@ -162,9 +163,11 @@ class FakeActions:
         self.base='a'*40; self.accepted='b'*40; self.unrelated='c'*40; self.head=self.base
         self.old=b'{"operation":"old"}\n'; self.new=b'{"operation":"next"}\n'
         self.pointer={self.base:self.old,self.unrelated:self.old}
-        self.fields=dict(operation='d'*64,head=self.base,pointer=transport.blob(self.old),
+        self.fields=dict(operation='d'*64,head=self.base,pointer=transport.blob(self.old),phase='activate',
+                         send_policy=transport.SEND_POLICY,
                          expires=(dt.datetime.now(dt.timezone.utc)+dt.timedelta(minutes=1)).isoformat())
         self.ticket='e'*64
+        self.instant=transport.instant(self.fields['expires'])-dt.timedelta(microseconds=0 if mode=='queued-expired' else 1)
 
     def rest(self, path):
         if path=='/commits/main':
@@ -183,7 +186,7 @@ class FakeActions:
             files=[dict(filename='unrelated.txt',status='added',sha=transport.blob(b'unrelated'))]
         if self.mode=='extra-path':
             files.append(dict(filename='unrelated.txt',status='modified',sha=transport.blob(b'unrelated')))
-        when = self.fields['expires'] if self.mode=='truncated-late' else dt.datetime.now(dt.timezone.utc).isoformat()
+        when = (transport.instant(self.fields['expires'])+dt.timedelta(seconds=1)).isoformat()
         return dict(sha=head,parents=[dict(sha=self.base)],files=files,
                     commit=dict(message=message,committer=dict(date=when)))
 

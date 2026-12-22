@@ -27,9 +27,11 @@ class GitHub:
                         'User-Agent': 'eu-law-graph-stage', 'Content-Type': 'application/json',
                         'X-GitHub-Api-Version': '2022-11-28'}
 
-    def _request(self, method, path, *, payload=None, timeout=20, missing=False):
+    def _request(self, method, path, *, payload=None, timeout=20, missing=False, authorize=None):
         conn = http.client.HTTPSConnection('api.github.com', timeout=timeout)
         try:
+            if method != 'GET':
+                authorize()
             conn.request(method, path, body=payload, headers=self.headers)
             with conn.getresponse() as r:
                 if missing and r.status == 404:
@@ -44,8 +46,8 @@ class GitHub:
     def read(self, path, *, missing=False):
         return self._request('GET', ROOT + path, missing=missing)
 
-    def cas(self, payload):
-        return self._request('POST', '/graphql', payload=enc(payload), timeout=S['WRITE_TIMEOUT'])
+    def cas(self, payload, authorize):
+        return self._request('POST', '/graphql', payload=enc(payload), timeout=S['WRITE_TIMEOUT'], authorize=authorize)
 
 
 def tip(api, branch):
@@ -133,7 +135,8 @@ def prepared_file(root, fields, raw):
 
 
 def stage(api, root, fields, recheck, *, now=None):
-    S['bind'](fields)
+    ticket = S['bind'](fields)
+    need(WIRE['send_fields'](fields), 'historical staging is read-only')
     path, source, parent = S['path'](fields), fields['source'], fields['head']
     scratch = S['branch'](fields['operation'])
     need(tip(api, scratch) == source, 'scratch ref differs from pinned source')
@@ -150,13 +153,21 @@ def stage(api, root, fields, recheck, *, now=None):
         message=dict(headline=headline, body=body),
         fileChanges=dict(additions=[dict(path=path, contents=base64.b64encode(raw).decode('ascii'))]))))
     need(recheck() == fields, 'stage authorization differs at send')
-    S['may_send'](fields['expires'], now() if now else None)
+    send = None
+
+    def authorize():
+        nonlocal send
+        need(send is None, 'stage send cannot be repeated')
+        send = WIRE['send_stamp'](fields, ticket, 'stage', now() if now else None)
+
     try:
-        result = api.cas(payload)
+        result = api.cas(payload, authorize)
         need(not result.get('errors'), 'stage CAS not acknowledged')
         oid = result['data']['createCommitOnBranch']['commit']['oid']
         need(hexed(oid, 40) and oid not in (parent, source), 'stage CAS reply invalid')
     except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):
+        if send is None:
+            raise
         # Pin the tip, then find the last change to this exact path. A later
         # unrelated commit is not the stage effect, and a lost reply is not a retry.
         oid = tip(api, 'main')
@@ -168,7 +179,7 @@ def stage(api, root, fields, recheck, *, now=None):
     when = exact_commit(api, oid, parent, path, S['message'](fields), fields['blob'])
     need(contents(api, path, oid) == raw and contents(api, 'current.json', oid) == pointer,
          'stage bytes or pointer differ at readback')
-    return S['receipt'](fields, oid, when)
+    return S['receipt'](fields, oid, when, send)
 
 
 def main():

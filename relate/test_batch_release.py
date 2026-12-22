@@ -320,11 +320,39 @@ class BatchPublication(unittest.TestCase):
                           display_title='EU Law Graph ' + self.env['OP'] + ' · check',
                           status='completed', conclusion='success', run_attempt=1,
                           updated_at=dt.datetime.now(dt.timezone.utc).isoformat())
-        self.enterContext(patch.object(publish,'api',side_effect=self.api))
+        self.expiry = dt.datetime.now(dt.timezone.utc)+dt.timedelta(minutes=5)
+        self.clock = self.expiry-dt.timedelta(microseconds=1)
+        self.pause_after = None
+        self.fields = dict(phase='publish',check_run='123', request=g.digest(self.req),
+                           candidate=self.env['CANDIDATE_SHA256'],expires=self.expiry.isoformat(),
+                           send_policy=publish.WIRE['SEND_POLICY'])
+        stamp = publish.WIRE['send_stamp']
+        self.enterContext(patch.dict(publish.WIRE,send_stamp=lambda fields,ticket,action: stamp(fields,ticket,action,self.clock)))
+        def verify_artifact(env, fields, now, read):
+            run = read('/actions/runs/123')
+            self.guard['verify_check'](run,env,now)
+        self.guard = dict(publish.policy(),require_ticket=lambda _:self.fields,verify_artifact=verify_artifact)
+        self.enterContext(patch.object(publish,'policy',return_value=self.guard))
+        self.enterContext(patch.object(publish.urllib.request,'build_opener',return_value=self))
+
+    def open(self, request, timeout):
+        from urllib.parse import urlparse, parse_qs
+        url = urlparse(request.full_url)
+        path = url.path.removeprefix('/repos/'+publish.REPO)
+        if url.netloc == 'uploads.github.com':
+            name, = parse_qs(url.query)['name']
+            obj, asset = None, self.out/name
+            self.assertEqual(request.data,asset.read_bytes())
+        else:
+            path += ('?'+url.query) if url.query else ''
+            obj, asset = publish.strict_json(request.data) if request.data else None, None
+        return io.BytesIO(publish.WIRE['enc'](self.api(path,request.method,obj,asset)))
 
     def api(self, path, method='GET', obj=None, asset=None):
         if method != 'GET':
             self.writes.append((path, method))
+            if len(self.writes)==self.pause_after:
+                self.clock=self.expiry
         if path == '/actions/runs/123':
             self.check_calls += 1
             return self.check
@@ -346,7 +374,7 @@ class BatchPublication(unittest.TestCase):
                                         digest='sha256:'+g.sha(asset.read_bytes())))
         elif path == '/releases/22' and method == 'PATCH':
             self.assertTrue(self.state['draft'])
-            self.state.update(obj,immutable=True)
+            self.state.update(obj,immutable=True,published_at=(self.expiry+dt.timedelta(seconds=1)).isoformat())
             self.ref = dict(ref='refs/tags/v'+VERSION, object=dict(type='commit',sha=COMMIT))
             if self.body_drift:
                 self.state['body'] = 'mismatched notes'
@@ -355,7 +383,9 @@ class BatchPublication(unittest.TestCase):
         return copy.deepcopy(self.state)
 
     def publish(self):
-        with patch.dict(os.environ, RELEASE_TOKEN='fixture'), contextlib.redirect_stdout(io.StringIO()):
+        self.output = io.StringIO()
+        self.fields['candidate']=os.environ['CANDIDATE_SHA256']
+        with patch.dict(os.environ, RELEASE_TOKEN='fixture',TICKET='d'*64), contextlib.redirect_stdout(self.output):
             publish.main()
 
     def test_isolated_transfer_and_publication(self):
@@ -377,11 +407,35 @@ class BatchPublication(unittest.TestCase):
         self.assertGreaterEqual(self.check_calls,2)
         self.assertEqual(self.writes.count(('/releases','POST')),1)
         self.assertEqual(self.writes.count(('/releases/22','PATCH')),1)
-        # A fresh transfer may reconcile this exact immutable release, never retag or patch it.
+        self.assertEqual(self.output.getvalue().count(publish.WIRE['SEND_MARKER']),6)
+        self.assertIn(self.state['published_at'],self.output.getvalue())
+        # A fresh runner cannot claim a mutation performed by another run.
         self.writes.clear()
         (self.out/'manifest.json').unlink()
-        self.publish()
+        with self.assertRaisesRegex(ValueError,'missing mutation send evidence'):
+            self.publish()
         self.assertFalse(self.writes)
+
+    def test_expired_queue_has_no_outbound_mutation(self):
+        self.clock = self.expiry
+        with self.assertRaisesRegex(ValueError,'expired'):
+            self.publish()
+        self.assertEqual(self.writes,[])
+
+    def test_expiry_between_calls_blocks_next_upload(self):
+        self.pause_after = 2
+        with self.assertRaisesRegex(ValueError,'expired'):
+            self.publish()
+        self.assertEqual(self.writes,[('/releases','POST'),('/releases/22/assets','POST')])
+        self.assertTrue(self.state['draft'])
+
+    def test_expiry_after_manifest_upload_blocks_final_patch(self):
+        self.pause_after = 5
+        with self.assertRaisesRegex(ValueError,'expired'):
+            self.publish()
+        self.assertTrue(self.state['draft'])
+        self.assertEqual([x['name'] for x in self.state['assets']],sorted(publish.ASSETS)+['manifest.json'])
+        self.assertEqual(self.writes.count(('/releases/22','PATCH')),0)
 
     def test_wrong_or_stale_check_cannot_create_release(self):
         original = self.check.copy()
@@ -452,11 +506,12 @@ class BatchPublication(unittest.TestCase):
         self.assertFalse(self.writes)
 
     def test_check_changed_during_upload_blocks_patch(self):
+        original = self.api
         def expire(path, *args, **kwargs):
             if path == '/actions/runs/123' and self.writes:
                 self.check['run_attempt'] = 2
-            return self.api(path,*args,**kwargs)
-        with patch.object(publish,'api',side_effect=expire), self.assertRaisesRegex(ValueError,'check'):
+            return original(path,*args,**kwargs)
+        with patch.object(self,'api',side_effect=expire), self.assertRaisesRegex(ValueError,'check'):
             self.publish()
         self.assertTrue(self.state['draft'])
         self.assertNotIn(('/releases/22','PATCH'),self.writes)
