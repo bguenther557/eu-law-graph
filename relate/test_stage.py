@@ -1,6 +1,7 @@
 """Offline staging admission and server-side single-path commit tests."""
 import datetime as dt
 import base64
+from http.client import IncompleteRead
 import tempfile
 import unittest
 from pathlib import Path
@@ -49,6 +50,8 @@ class GitHubModel:
                       pointer=action.blob(self.old), date='2026-12-22', version='1.2.3', part='00000.txt',
                       **action.S['metadata'](self.raw))
         self.main, self.scratch, self.result = self.f['head'], self.f['source'], '2'*40
+        self.unrelated = '3'*40
+        self.applied = False
         self.path = action.S['path'](self.f)
         if case == 'scratch moved':
             self.scratch = '4'*40
@@ -70,15 +73,21 @@ class GitHubModel:
             ref = endpoint.removeprefix('/git/ref/heads/')
             assert ref in ('main', action.S['branch'](self.f['operation']))
             return dict(ref='refs/heads/'+ref, object=dict(type='commit', sha=self.main if ref=='main' else self.scratch))
+        if endpoint == '/commits?sha=' + self.main + '&path=' + self.path + '&per_page=1':
+            assert self.applied
+            return [dict(sha=self.unrelated if self.case == 'wrong history' else self.result)]
         if endpoint.startswith('/contents/'):
             path, oid = endpoint.removeprefix('/contents/').split('?ref=')
-            assert oid in (self.f['head'], self.f['source'], self.main)
+            assert oid in (self.f['head'], self.f['source'], self.main) or (self.applied and oid == self.result)
             if path == 'current.json':
                 return self.file(path, self.old)
             assert path == self.path
             if oid == self.f['head']:
                 assert missing
                 return self.file(path, self.raw) if self.case == 'occupied' else None
+            if oid == self.unrelated and not self.applied:
+                assert missing
+                return None
             raw = b'e10=\n' if self.case == 'source bytes' and oid == self.scratch else self.raw
             return self.file(path, raw)
         if endpoint.startswith('/commits/'):
@@ -86,9 +95,12 @@ class GitHubModel:
             assert query == 'per_page=100'
             if oid == self.f['source']:
                 parent, message, stamp = self.f['source_parent'], action.S['SCRATCH_MESSAGE'], '2026-12-22T11:00:00Z'
-            elif oid == self.result and oid == self.main:
+            elif oid == self.result and self.applied:
                 parent, message = self.f['head'], action.S['message'](self.f)
-                stamp = self.f['expires'] if self.case == 'late effect' else '2026-12-22T12:00:01Z'
+                stamp = self.f['expires'] if self.case in ('late effect', 'truncated late') else '2026-12-22T12:00:01Z'
+            elif oid == self.unrelated and self.applied:
+                return dict(sha=oid, parents=[dict(sha=self.result)], files=[dict(filename='unrelated.txt')],
+                            commit=dict(message='Unrelated change', committer=dict(date='2026-12-22T12:00:02Z')))
             else:
                 return dict(sha=oid, parents=[])
             parents = [dict(sha=parent)]
@@ -123,6 +135,10 @@ class GitHubModel:
         if self.main != data['expectedHeadOid']:
             return {'errors':[{'message':'fixture head mismatch'}]}
         self.main = self.result
+        self.applied = True
+        if self.case in ('truncated later', 'truncated late', 'wrong history'):
+            self.main = self.unrelated
+            raise IncompleteRead(b'{"data":', 20)
         if self.case == 'lost reply':
             raise TimeoutError('effect happened but response was lost')
         if self.case == 'malformed reply':
@@ -137,12 +153,13 @@ class StageEffects(unittest.TestCase):
             root = Path(folder)
             (root/'current.json').write_bytes(api.old)
             result = lambda: action.stage(api, root, api.f, lambda:api.f, now=lambda:api.now)
-            if case in ('valid','lost reply','malformed reply'):
+            if case in ('valid','lost reply','malformed reply','truncated later'):
                 self.assertEqual(result(), action.S['receipt'](api.f, api.result, '2026-12-22T12:00:01Z'))
                 with self.assertRaises(ValueError):
                     result()
             else:
-                with self.assertRaises(ValueError):
+                error = {'truncated late':'outside authorization', 'wrong history':'parent, scope or message'}.get(case, '')
+                with self.assertRaisesRegex(ValueError, error):
                     result()
         return api
 
@@ -151,6 +168,12 @@ class StageEffects(unittest.TestCase):
             with self.subTest(case=case):
                 api = self.run_case(case)
                 self.assertEqual((len(api.cas_calls),api.main),(1,api.result))
+
+    def test_truncated_reply_with_unrelated_tip_reconciles_exact_stage_without_resend(self):
+        for case in ('truncated later', 'truncated late', 'wrong history'):
+            with self.subTest(case=case):
+                api = self.run_case(case)
+                self.assertEqual((len(api.cas_calls),api.main,api.applied),(1,api.unrelated,True))
 
     def test_preconditions_do_not_send(self):
         for case in ('scratch moved','source bytes','pointer mismatch','unsafe destination','occupied','expired','too late','symlink'):
