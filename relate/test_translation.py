@@ -99,6 +99,56 @@ class Translation(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'inherited source or commentary drift'):
                     batch.extend(parent, req, manifest)
 
+    def test_candidate_check_rejects_rehashed_judicial_unit_text_drift(self):
+        with tempfile.TemporaryDirectory() as td:
+            parent = Path(td) / 'before.rl'
+            manifest = predecessor(self, parent)
+            req = order(g.open_graph(parent), manifest)
+            apply = revisions.apply
+
+            def drift(graph, rows, op):
+                apply(graph, rows, op)
+                unit = graph.nodes[CASE.removeprefix('judgment:')][1]
+                unit['text'] = 'Unselected translation of the judicial reading.'
+                unit['text_sha256'] = g.sha(unit['text'])
+
+            with patch.object(revisions, 'apply', side_effect=drift):
+                with self.assertRaisesRegex(ValueError, 'inherited source or commentary drift'):
+                    batch.extend(parent, req, manifest)
+
+    def test_order_recovery_rejects_rebound_unreviewed_translation_annotation(self):
+        with tempfile.TemporaryDirectory() as td:
+            parent = Path(td) / 'before.rl'
+            manifest = predecessor(self, parent)
+            before = g.open_graph(parent)
+            item = dict(origin=before.nodes[CASE][1]['origin'], field='holding',
+                        original_sha256=HOLDING, text=public_view.EDITS[HOLDING])
+            section = '\n' + public_view.TRANSLATION_HEADING + '\n\n```json\n{}\n```\n'
+            req = order(before, manifest, section.format(g.enc([item])))
+            candidate = batch.extend(parent, req, manifest)
+            op = req['operation_id']
+            change = candidate.nodes['change:' + op][1]
+            for label, annotation in (
+                ('rewritten', [dict(item, text='Unreviewed annotation.', kind='commentary_translation',
+                                    source_language='de', target_language='en')]),
+                ('omitted', None),
+            ):
+                with self.subTest(label=label):
+                    details = g.parse(change['details'])
+                    if annotation is None:
+                        del details['editorial_translations']
+                    else:
+                        details['editorial_translations'] = annotation
+                    change['details'] = g.enc(details)
+                    # Preserve the reviewed order and consistently rebind the synthetic asset.
+                    candidate.nodes['release'][1]['logical_sha256'] = candidate.fingerprint()
+                    result = Path(td) / f'{label}.rl'
+                    g.store(candidate, result)
+                    after = g.open_graph(result)
+                    self.assertEqual(details['notes'], req['notes'])
+                    with self.assertRaisesRegex(ValueError, 'editorial translation readback drift'):
+                        controller.recover_order(after, op, {}, g.reviewed_rows(after))
+
     def test_explicit_reviewed_translation_reopens_as_commentary(self):
         with tempfile.TemporaryDirectory() as td:
             parent, result = (Path(td) / name for name in ('before.rl', 'after.rl'))
