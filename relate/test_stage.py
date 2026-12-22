@@ -46,6 +46,7 @@ class GitHubModel:
         self.raw = b'e30=\n'
         self.now = dt.datetime(2026, 12, 22, 12, tzinfo=dt.timezone.utc)
         self.f = dict(operation='a'*64, expected='b'*64, phase='stage', head='c'*40, source='e'*40,
+                      send_policy=action.WIRE['SEND_POLICY'],
                       source_parent='f'*40, expires='2026-12-22T13:00:00+00:00', request='d'*64,
                       pointer=action.blob(self.old), date='2026-12-22', version='1.2.3', part='00000.txt',
                       **action.S['metadata'](self.raw))
@@ -61,8 +62,8 @@ class GitHubModel:
             self.f['part'] = '../../current.json'
         elif case == 'expired':
             self.f['expires'] = '2026-12-22T12:00:00+00:00'
-        elif case == 'too late':
-            self.f['expires'] = '2026-12-22T12:00:29+00:00'
+        elif case in ('late effect','truncated late'):
+            self.f['expires'] = '2026-12-22T12:00:00.000001+00:00'
 
     def file(self, path, raw):
         return dict(path=path, name=path.rsplit('/',1)[-1], type='file', encoding='base64',
@@ -97,7 +98,7 @@ class GitHubModel:
                 parent, message, stamp = self.f['source_parent'], action.S['SCRATCH_MESSAGE'], '2026-12-22T11:00:00Z'
             elif oid == self.result and self.applied:
                 parent, message = self.f['head'], action.S['message'](self.f)
-                stamp = self.f['expires'] if self.case in ('late effect', 'truncated late') else '2026-12-22T12:00:01Z'
+                stamp = '2026-12-22T12:00:01Z'
             elif oid == self.unrelated and self.applied:
                 return dict(sha=oid, parents=[dict(sha=self.result)], files=[dict(filename='unrelated.txt')],
                             commit=dict(message='Unrelated change', committer=dict(date='2026-12-22T12:00:02Z')))
@@ -124,11 +125,12 @@ class GitHubModel:
             return dict(sha=oid, truncated=False, tree=[item])
         raise AssertionError(endpoint)
 
-    def cas(self, payload):
+    def cas(self, payload, authorize):
         data = payload['variables']['input']
         assert data == dict(branch=dict(repositoryNameWithOwner=action.REPO, branchName='main'),
              expectedHeadOid=self.f['head'], message=dict(zip(('headline','body'), action.S['message'](self.f).split('\n\n',1))),
              fileChanges=dict(additions=[dict(path=self.path, contents=base64.b64encode(self.raw).decode())]))
+        authorize()
         self.cas_calls.append(data)
         if self.case == 'race':
             self.main = '3'*40  # Simulate another writer after every preflight GET.
@@ -153,18 +155,19 @@ class StageEffects(unittest.TestCase):
             root = Path(folder)
             (root/'current.json').write_bytes(api.old)
             result = lambda: action.stage(api, root, api.f, lambda:api.f, now=lambda:api.now)
-            if case in ('valid','lost reply','malformed reply','truncated later'):
-                self.assertEqual(result(), action.S['receipt'](api.f, api.result, '2026-12-22T12:00:01Z'))
+            if case in ('valid','lost reply','malformed reply','truncated later','truncated late','late effect'):
+                sent = action.WIRE['send_stamp'](api.f,action.S['bind'](api.f),'stage',api.now)
+                self.assertEqual(result(), action.S['receipt'](api.f, api.result, '2026-12-22T12:00:01Z', sent))
                 with self.assertRaises(ValueError):
                     result()
             else:
-                error = {'truncated late':'outside authorization', 'wrong history':'parent, scope or message'}.get(case, '')
+                error = {'wrong history':'parent, scope or message'}.get(case, '')
                 with self.assertRaisesRegex(ValueError, error):
                     result()
         return api
 
     def test_exact_cas_and_readonly_reconciliation(self):
-        for case in ('valid','lost reply','malformed reply'):
+        for case in ('valid','lost reply','malformed reply','late effect'):
             with self.subTest(case=case):
                 api = self.run_case(case)
                 self.assertEqual((len(api.cas_calls),api.main),(1,api.result))
@@ -176,13 +179,13 @@ class StageEffects(unittest.TestCase):
                 self.assertEqual((len(api.cas_calls),api.main,api.applied),(1,api.unrelated,True))
 
     def test_preconditions_do_not_send(self):
-        for case in ('scratch moved','source bytes','pointer mismatch','unsafe destination','occupied','expired','too late','symlink'):
+        for case in ('scratch moved','source bytes','pointer mismatch','unsafe destination','occupied','expired','symlink'):
             with self.subTest(case=case):
                 api = self.run_case(case)
                 self.assertEqual((len(api.cas_calls),api.main),(0,api.f['head']))
 
-    def test_race_merge_wrong_scope_and_late_effect_are_not_accepted(self):
-        for case in ('race','merge','extra file','late effect'):
+    def test_race_merge_wrong_scope_are_not_accepted(self):
+        for case in ('race','merge','extra file'):
             with self.subTest(case=case):
                 self.assertEqual(len(self.run_case(case).cas_calls),1)
 
