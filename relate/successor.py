@@ -53,6 +53,17 @@ def append(G,req,prev):
         if p.startswith('/cross/reviews/'):
             rid='review:'+origin(p);subject=origin(g.at(req,p)['subject']);rev=G.nodes[subject][1].get('revision')
             if rev:G.nodes[rid][1]['revision']=rev;G.link(rev,'REVIEW',rid)
+    # Check the emitted links, including pair/rejection decisions that have no
+    # assertion revision. Review rounds keep the member-local source pointers.
+    from provenance import GraphAccess, Replay
+    replay=Replay(GraphAccess(G), [])
+    stored=G.nodes['file:'+desc['blob']][1]
+    for group in ('edges', 'pairs', 'unresolved', 'rejected'):
+        for n, datum in enumerate(cross[group]):
+            row=G.nodes[origin(f'/cross/{group}/{n}')][1]
+            reviews=replay.member_reviews(stored, row, datum, row.get('revision', ''))
+            if row.get('revision'):
+                replay.links(row['revision'], 'REVIEW', ['review:'+row['uid'], *reviews], 'member assertion review links')
     at=inst['metadata']['source_attributions']['records'][0];src=origin('/instrument/metadata/source_attributions/records/0')
     vid=G.put('SourceManifestation','meta:'+src,origin=src,sha256=req['source_sha256'],url=req['official_url'],details=g.enc(at));G.link(vid,'ORIGIN',src);G.link('expr:'+key,'MANIFESTATION',vid)
     for u in inst['case_law']:
