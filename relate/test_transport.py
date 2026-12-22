@@ -1,6 +1,8 @@
 """Offline regression tests for the release transport."""
 import datetime as dt
 import base64
+from contextlib import chdir, redirect_stdout
+from http.client import IncompleteRead
 import io
 import os
 import tempfile
@@ -21,21 +23,102 @@ class Transport(unittest.TestCase):
         self.assertIn('run-id:', data)
 
     def test_pointer_write_requires_atomic_branch_precondition(self):
-        for mode, ok in (('success',True),('same-pointer-race',False),('lost-response',True),('lost-later',True),('extra-path',False)):
+        invalid_commit = 'activation parent, paths or bytes differ'
+        for mode, error in (('success',None),('same-pointer-race',invalid_commit),('lost-response',None),
+                            ('lost-later',None),('truncated-later',None),
+                            ('truncated-late','outside authorization'),('extra-path',invalid_commit)):
             with self.subTest(mode=mode):
                 api = FakeActions(mode)
                 with patch.object(publish,'api',api.rest),patch.object(publish,'policy',lambda:{'require_ticket':lambda _:api.fields}), \
                         patch.object(publish.urllib.request,'build_opener',return_value=api), \
                         patch.dict(os.environ,RELEASE_TOKEN='fixture'):
-                    if ok:
+                    if error is None:
                         self.assertEqual(publish.activate_pointer(api.fields,api.new,api.ticket),api.accepted)
                     else:
-                        with self.assertRaisesRegex(ValueError,'activation parent, paths or bytes differ'):
+                        with self.assertRaisesRegex(ValueError,error):
                             publish.activate_pointer(api.fields,api.new,api.ticket)
                 self.assertEqual(api.calls,1)
                 self.assertEqual(api.effect,mode!='same-pointer-race')
                 if mode=='same-pointer-race':
                     self.assertEqual(api.pointer[api.head],api.old)
+
+    def test_truncated_release_patch_reconciles_without_resend(self):
+        for mode in ('published','late','not applied'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as td, chdir(td):
+                out = Path('delivery'); out.mkdir()
+                assets = {}
+                for name in publish.ASSETS:
+                    raw = name.encode()
+                    (out/name).write_bytes(raw)
+                    assets[name] = dict(size=len(raw),sha256=transport.sha(raw))
+                op, expected, commit, request_sha = 'a'*64, 'b'*64, 'c'*40, 'd'*64
+                p = dict(tag='v1.2.3',operation_id=op,logical_sha256=expected,request_sha256=request_sha,
+                         assets=assets,qa_sha256=assets['qa.json']['sha256'],**assets[publish.ASSETS[0]])
+                candidate = transport.enc(p) + b'\n'
+                (out/'candidate.json').write_bytes(candidate)
+                review, body = {'status':'pass'}, 'reviewed notes'
+                manifest = transport.enc(dict(p,release_id=22,asset_id=1,reviews=review)) + b'\n'
+                meta = dict(assets, **{'manifest.json':dict(size=len(manifest),sha256=transport.sha(manifest))})
+                rows = [dict(id=i,name=name,state='uploaded',size=m['size'],digest='sha256:'+m['sha256'])
+                        for i,(name,m) in enumerate(meta.items(),1)]
+                rel = dict(id=22,draft=True,prerelease=False,tag_name=p['tag'],target_commitish=commit,
+                           name='EU Law Graph · '+p['tag'],body=body,assets=rows,immutable=False)
+                now = dt.datetime.now(dt.timezone.utc)
+                fields = dict(phase='publish',check_run='123',request=request_sha,candidate=transport.sha(candidate),
+                              expires=(now+dt.timedelta(minutes=5)).isoformat())
+                env = dict(RELEASE_TOKEN='fixture',TICKET='fixture',GITHUB_SHA=commit,OP=op,EXPECTED=expected,
+                           CANDIDATE_SHA256=fields['candidate'],PHASE='publish',GITHUB_RUN_ATTEMPT='1',
+                           GITHUB_ACTIONS='true',GITHUB_REPOSITORY=publish.REPO,GITHUB_REPOSITORY_ID='1312709195',
+                           GITHUB_ACTOR='bguenther557',GITHUB_TRIGGERING_ACTOR='bguenther557',
+                           GITHUB_EVENT_NAME='workflow_dispatch',GITHUB_REF='refs/heads/main')
+                requests = []
+
+                def open_response(req, timeout):
+                    self.assertTrue(req.full_url.startswith(publish.ROOT+'/'))
+                    path = req.full_url.removeprefix(publish.ROOT)
+                    requests.append((req.method,path))
+                    if (req.method,path) == ('PATCH','/releases/22'):
+                        self.assertEqual(publish.strict_json(req.data),
+                                         dict(draft=False,prerelease=False,make_latest='false'))
+                        self.assertEqual(timeout,30)
+                        if mode != 'not applied':
+                            rel.update(draft=False,immutable=True,
+                                       published_at=fields['expires'] if mode=='late' else now.isoformat())
+                        return TruncatedReply()
+                    self.assertEqual(req.method,'GET')
+                    if path == '/commits/main':
+                        result = dict(sha=commit)
+                    elif path == '/releases?per_page=100&page=1':
+                        result = [rel]
+                    elif path == '/releases/22':
+                        result = rel
+                    elif path == '/git/ref/tags/'+p['tag']:
+                        if rel['draft']:
+                            error = publish.urllib.error.HTTPError(req.full_url,404,'Not Found',{},None)
+                            self.addCleanup(error.close)
+                            raise error
+                        result = dict(ref='refs/tags/'+p['tag'],object=dict(type='commit',sha=commit))
+                    else:
+                        self.fail(f'unexpected read: {path}')
+                    return io.BytesIO(transport.enc(result))
+
+                stdout = io.StringIO()
+                with patch.dict(os.environ,env,clear=True), redirect_stdout(stdout), \
+                     patch.object(publish,'verify_batch_delivery',return_value=(review,body)), \
+                     patch.object(publish,'policy',return_value={'require_ticket':lambda _:fields,
+                                                                 'verify_artifact':lambda *args:None}), \
+                     patch.object(publish.urllib.request,'build_opener') as opener:
+                    opener.return_value.open.side_effect = open_response
+                    if mode == 'published':
+                        publish.main()
+                    else:
+                        error = IncompleteRead if mode == 'not applied' else ValueError
+                        with self.assertRaisesRegex(error,'IncompleteRead' if mode=='not applied' else 'outside authorization'):
+                            publish.main()
+                write = ('PATCH','/releases/22')
+                self.assertEqual([r for r in requests if r[0]!='GET'],[write])
+                self.assertIn(('GET','/releases/22'),requests[requests.index(write)+1:])
+                self.assertEqual('Publication effected:' in stdout.getvalue(),mode=='published')
 
     def test_queued_expiry_is_exclusive(self):
         now=dt.datetime.now(dt.timezone.utc)
@@ -68,6 +151,11 @@ class Transport(unittest.TestCase):
             transport.equal_delivery(row,dict(row,sha256='d'*64))
 
 
+class TruncatedReply(io.BytesIO):
+    def read(self, *args):
+        raise IncompleteRead(b'{"data":', 20)
+
+
 class FakeActions:
     def __init__(self, mode):
         self.mode=mode; self.calls=0; self.effect=False
@@ -95,8 +183,9 @@ class FakeActions:
             files=[dict(filename='unrelated.txt',status='added',sha=transport.blob(b'unrelated'))]
         if self.mode=='extra-path':
             files.append(dict(filename='unrelated.txt',status='modified',sha=transport.blob(b'unrelated')))
+        when = self.fields['expires'] if self.mode=='truncated-late' else dt.datetime.now(dt.timezone.utc).isoformat()
         return dict(sha=head,parents=[dict(sha=self.base)],files=files,
-                    commit=dict(message=message,committer=dict(date=dt.datetime.now(dt.timezone.utc).isoformat())))
+                    commit=dict(message=message,committer=dict(date=when)))
 
     def scope(self, head):
         if head not in (self.accepted,self.unrelated):raise AssertionError(head)
@@ -116,8 +205,9 @@ class FakeActions:
         if self.head!=expected['expectedHeadOid']:
             return io.BytesIO(b'{"errors":[{"type":"STALE_DATA"}]}')
         self.effect=True; self.pointer[self.accepted]=self.new; self.head=self.accepted
-        if self.mode=='lost-later':
+        if self.mode in ('lost-later','truncated-later','truncated-late'):
             self.head=self.unrelated;self.pointer[self.head]=self.new
-            raise TimeoutError('effect response lost before unrelated commit')
+            if self.mode=='lost-later':raise TimeoutError('effect response lost before unrelated commit')
+            return TruncatedReply()
         if self.mode=='lost-response':raise TimeoutError('effect response lost')
         return io.BytesIO(transport.enc(dict(data=dict(createCommitOnBranch=dict(commit=dict(oid=self.head))))))
