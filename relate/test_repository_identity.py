@@ -16,8 +16,15 @@ class RepositoryIdentity(unittest.TestCase):
         self.assertEqual(release.REPO, SLUG)
         self.assertEqual(reader.REPOSITORY, SLUG)
         workflow = (ROOT / '.github/workflows/akn4eu-release.yml').read_text()
-        self.assertEqual(workflow.count(f"github.repository == '{SLUG}'"), 2)
-        self.assertEqual(workflow.count("github.repository_id == '1312709195'"), 2)
+        import re
+        jobs = re.split(r'^  ([a-z_]+):\s*$', workflow.split('\njobs:\n', 1)[1], flags=re.M)
+        self.assertEqual(jobs[1::2], ['build', 'transfer', 'publish'])
+        for name, body in zip(jobs[1::2], jobs[2::2], strict=True):
+            with self.subTest(job=name):
+                condition = body.split('    if:', 1)[1].split('    runs-on:', 1)[0]
+                for guard in (f"github.repository == '{SLUG}'", "github.repository_id == '1312709195'",
+                              "github.actor == 'bguenther557'", "github.ref == 'refs/heads/main'"):
+                    self.assertEqual(condition.count(guard), 1)
         env = dict(GITHUB_ACTIONS='true', GITHUB_REPOSITORY=SLUG,
                    GITHUB_REPOSITORY_ID='1312709195', GITHUB_ACTOR='bguenther557',
                    GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF='refs/heads/main',
