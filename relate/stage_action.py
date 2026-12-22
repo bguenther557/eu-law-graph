@@ -157,9 +157,14 @@ def stage(api, root, fields, recheck, *, now=None):
         oid = result['data']['createCommitOnBranch']['commit']['oid']
         need(hexed(oid, 40) and oid not in (parent, source), 'stage CAS reply invalid')
     except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException):
-        # A transport failure can follow a committed mutation. Reconcile only;
-        # never send that CAS again or take a later write as this operation.
+        # Pin the tip, then find the last change to this exact path. A later
+        # unrelated commit is not the stage effect, and a lost reply is not a retry.
         oid = tip(api, 'main')
+        if oid != parent and contents(api, path, oid, missing=True) == raw:
+            rows = api.read('/commits?sha=' + oid + '&path=' + path + '&per_page=1')
+            need(type(rows) is list and len(rows) == 1 and type(rows[0]) is dict and
+                 hexed(rows[0].get('sha'), 40), 'ambiguous stage path history')
+            oid = rows[0]['sha']
     when = exact_commit(api, oid, parent, path, S['message'](fields), fields['blob'])
     need(contents(api, path, oid) == raw and contents(api, 'current.json', oid) == pointer,
          'stage bytes or pointer differ at readback')
