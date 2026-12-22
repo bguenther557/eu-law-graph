@@ -82,7 +82,23 @@ def _delivery_screen(protected):
     require(isinstance(protected, (tuple, list, set, frozenset))
             and all(type(s) is str and s for s in protected), 'invalid protected inventory')
     tokens = tuple(unicodedata.normalize('NFKC', s) for s in protected)
-    phrases = tuple(re.compile(r'\s+'.join(map(re.escape, words)))
+    before_word = r'(?<![A-Za-z0-9+/_-])'
+    after_word = r'(?![A-Za-z0-9+/_=-])'
+
+    def phrase_component(word):
+        plain = re.escape(word)
+        if not word.isprintable():
+            return plain
+        data = word.encode('utf-8')
+        standard = base64.b64encode(data).decode('ascii')
+        urlsafe = base64.urlsafe_b64encode(data).decode('ascii')
+        variants = dict.fromkeys((standard, standard.rstrip('='), urlsafe, urlsafe.rstrip('=')))
+        encoded = '|'.join(map(re.escape, variants))
+        return rf'(?:{plain}|{before_word}(?:{encoded}){after_word})'
+
+    # Match the complete phrase within one value. Each component may stay
+    # literal or be its own canonical Base64 token; separators must be whitespace.
+    phrases = tuple(re.compile(r'\s+'.join(map(phrase_component, words)))
                     for token in tokens if len(words := token.split()) > 1)
     local = re.compile(r'~[/\\]\.[a-z][\w-]{2}|\.config[/\\]|\$(?:home|userprofile|appdata)\b[/\\]'
                        r'|file://|[/\\](?:home|users|root)[/\\]'
@@ -91,7 +107,7 @@ def _delivery_screen(protected):
     escape = re.compile(r'\\(u[dD][89a-bA-B][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}'
                         r'|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2}|[/\\nrt])')
     controls = {'n': '\n', 'r': '\r', 't': '\t'}
-    encoded_word = re.compile(r'(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{2,}={0,2}(?![A-Za-z0-9+/_=-])')
+    encoded_word = re.compile(before_word + r'[A-Za-z0-9+/_-]{2,}={0,2}' + after_word)
 
     def unescape(match):
         code = match[1]
@@ -109,7 +125,8 @@ def _delivery_screen(protected):
         require(not g.PRIVATE.search(comparison) and not local.search(comparison.lower())
                 and (binary or ('~/' not in comparison and '~\\' not in comparison))
                 and not any(t in comparison for t in tokens)
-                and not any(p.search(comparison) for p in phrases), 'unsafe delivery content')
+                and not any(p.search(text) or (comparison != text and p.search(comparison))
+                            for p in phrases), 'unsafe delivery content')
         # Only canonical Base64/Base64url of printable UTF-8 is a text probe.
         # No minimum decoded length beyond one byte, and no rewriting of data.
         for match in encoded_word.finditer(text):
