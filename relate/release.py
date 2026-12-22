@@ -82,12 +82,59 @@ def _delivery_screen(protected):
     require(isinstance(protected, (tuple, list, set, frozenset))
             and all(type(s) is str and s for s in protected), 'invalid protected inventory')
     tokens = tuple(unicodedata.normalize('NFKC', s) for s in protected)
+    phrases = tuple(re.compile(r'\s+'.join(map(re.escape, words)))
+                    for token in tokens if len(words := token.split()) > 1)
     local = re.compile(r'~[/\\]\.[a-z][\w-]{2}|\.config[/\\]|\$(?:home|userprofile|appdata)\b[/\\]'
                        r'|file://|[/\\](?:home|users|root)[/\\]'
-                       r'|gh[ousr]_[a-z0-9]{20}|-----begin [a-z ]*private key|\bbearer\s+[a-z0-9._~-]{16}')
-    escape = re.compile(r'\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[/\\])')
+                       r'|gh[ousr]_[a-z0-9]{20}|-----begin\s+(?:[a-z]+\s+)*private\s+key'
+                       r'|\bbearer\s+[a-z0-9._~-]{16}')
+    escape = re.compile(r'\\(u[dD][89a-bA-B][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}'
+                        r'|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2}|[/\\nrt])')
+    controls = {'n': '\n', 'r': '\r', 't': '\t'}
+    encoded_word = re.compile(r'(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{2,}={0,2}(?![A-Za-z0-9+/_=-])')
 
-    def screen(value):
+    def unescape(match):
+        code = match[1]
+        if len(code) == 1:
+            return controls.get(code, code)
+        if '\\' in code:  # exactly one UTF-16 surrogate pair
+            high, low = int(code[1:5], 16), int(code[7:], 16)
+            return chr(0x10000 + ((high - 0xd800) << 10) + low - 0xdc00)
+        scalar = int(code[1:], 16)
+        return chr(scalar) if scalar <= 0x10ffff else match[0]
+
+    def probe(value, binary, depth=0):
+        text = unicodedata.normalize('NFKC', value)
+        comparison = text.replace('\0', '') if binary else text
+        require(not g.PRIVATE.search(comparison) and not local.search(comparison.lower())
+                and (binary or ('~/' not in comparison and '~\\' not in comparison))
+                and not any(t in comparison for t in tokens)
+                and not any(p.search(comparison) for p in phrases), 'unsafe delivery content')
+        # Only canonical Base64/Base64url of printable UTF-8 is a text probe.
+        # No minimum decoded length beyond one byte, and no rewriting of data.
+        for match in encoded_word.finditer(text):
+            word = match[0].encode('ascii')
+            try:
+                decoded = base64.b64decode(word + b'=' * (-len(word) % 4), altchars=b'-_', validate=True)
+                decoded_text = decoded.decode('utf-8')
+            except ValueError:
+                continue
+            if not all(c.isprintable() or c in '\t\r\n' for c in decoded_text):
+                continue
+            canonical = base64.b64encode(decoded, altchars=b'-_' if b'-' in word or b'_' in word else None)
+            if word == canonical or word == canonical.rstrip(b'='):
+                require(depth < 5, 'excessive delivery encoding')
+                probe(decoded_text, binary, depth + 1)
+        decoded = unquote(text) if '%' in text else text
+        if '&' in decoded:
+            decoded = html.unescape(decoded)
+        if '\\' in decoded:
+            decoded = escape.sub(unescape, decoded)
+        if decoded != text:
+            require(depth < 5, 'excessive delivery encoding')
+            probe(decoded, binary, depth + 1)
+
+    def screen(value, *, binary=False):
         if isinstance(value, dict):
             for k, v in value.items():
                 screen(k)
@@ -95,28 +142,11 @@ def _delivery_screen(protected):
         elif isinstance(value, (tuple, list)):
             for v in value:
                 screen(v)
-        elif isinstance(value, (bytes, str)):
-            binary = isinstance(value, bytes)
-            if binary:
-                require(not any(t.encode() in value for t in protected), 'unsafe delivery content')
-                value = value.decode('utf-8', 'replace').replace('\0', '')
-            for _ in range(6):
-                text = unicodedata.normalize('NFKC', value)
-                require(not g.PRIVATE.search(text) and not local.search(text.lower())
-                        and (binary or ('~/' not in text and '~\\' not in text))
-                        and not any(t in text for t in tokens), 'unsafe delivery content')
-                if binary:
-                    break
-                decoded = unquote(text) if '%' in text else text
-                if '&' in decoded:
-                    decoded = html.unescape(decoded)
-                if '\\' in decoded:
-                    decoded = escape.sub(lambda m: m[1] if len(m[1]) == 1 else chr(int(m[1][1:], 16)), decoded)
-                if decoded == text:
-                    break
-                value = decoded
-            else:
-                raise ValueError('excessive delivery encoding')
+        elif isinstance(value, bytes):
+            require(not any(t.encode() in value for t in protected), 'unsafe delivery content')
+            probe(value.decode('utf-8', 'replace'), binary)
+        elif isinstance(value, str):
+            probe(value, binary)
     return screen
 
 
@@ -136,7 +166,7 @@ def check_delivery(path, expected, binding, *, protected=()):
     screen = _delivery_screen(protected)
     raw = path.read_bytes()
     require(len(raw) == binding['size'] and sha(raw) == binding['sha256'], 'delivery bytes changed')
-    screen(raw)
+    screen(raw, binary=True)
     del raw
     graph = g.open_graph(path)  # recomputes the fingerprint; Release itself is excluded
     require(graph.nodes['release'] == ('Release', dict(uid='release', schema=SCHEMA, engine=ENGINE,
@@ -146,6 +176,11 @@ def check_delivery(path, expected, binding, *, protected=()):
     wrappers = {Path(p['json']).name: p for label, p in graph.nodes.values() if label == 'SourceArtifact'}
     nodes, edges = len(graph.nodes), len(graph.edges)
     del graph
+    descriptors, documents = g.recover(path)
+    for desc, doc in zip(descriptors, documents, strict=True):
+        screen(doc)
+        screen(g.raw(desc, doc))  # includes the reconstructed Markdown wrapper
+    del descriptors, documents
     files = {}
     with tempfile.TemporaryDirectory() as td:
         out = Path(td) / 'export'
@@ -154,6 +189,7 @@ def check_delivery(path, expected, binding, *, protected=()):
             screen(f.name)
             require(f.is_file() and not f.is_symlink() and f.suffix in ('.json', '.jsonl'), 'unexpected export')
             data = f.read_bytes()
+            screen(data)
             files[f.name] = sha(data)
             if f.name in wrappers:
                 desc = wrappers[f.name]
