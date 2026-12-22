@@ -176,14 +176,7 @@ def _public(row):
     raise ValueError('excessive encoding')
 
 
-def _validate(G, row, predecessor):
-    d.fields(row, 'schema predecessor action prior proposal sources as_of author reason issue_key reviews', 'revision')
-    _public(row)
-    require(row['schema'] == SCHEMA and row['predecessor'] == predecessor, 'revision predecessor')
-    require(row['issue_key'] == issue_key(row), 'revision issue')
-    d.prose(row['reason'], 'revision reason')
-    d.date(row['as_of'])
-    d.array(row['sources'], 'revision sources', True)
+def _validate_reviews(row):
     d.check_sha(row['author'], 'author commitment')
     people, reports = {row['author']}, set()
     require(len(d.array(row['reviews'], 'revision reviews')) == 2, 'two reviews')
@@ -201,6 +194,17 @@ def _validate(G, row, predecessor):
         people.add(report['reviewer'])
         reports.add(report['report_sha256'])
         previous = digest(report)
+
+
+def _validate(G, row, predecessor):
+    d.fields(row, 'schema predecessor action prior proposal sources as_of author reason issue_key reviews', 'revision')
+    _public(row)
+    require(row['schema'] == SCHEMA and row['predecessor'] == predecessor, 'revision predecessor')
+    require(row['issue_key'] == issue_key(row), 'revision issue')
+    d.prose(row['reason'], 'revision reason')
+    d.date(row['as_of'])
+    d.array(row['sources'], 'revision sources', True)
+    _validate_reviews(row)
     if row['action'] == 'densify':
         require(row['prior'] is None, 'unexpected prior')
         return None
@@ -636,13 +640,11 @@ def _overlaps(G, work, changed):
                     require(enclosing.replace(old, new) == result, 'misplaced overlapping text')
 
 
-def _support_stage(G, previous):
+def _support_stage(desc, previous):
     # A single reviewed editorial projection of the registered occurrence.
     # The source descriptor selects the expected hashes, not the assertion itself.
     import public_view
     require(previous['uid'] == _DEPENDENT, 'unrelated support')
-    blob = G.nodes[previous['origin']][1]['artifact']
-    desc, = [p for label,p in G.nodes.values() if label == 'SourceArtifact' and p['blob'] == blob]
     if 'edition' not in desc:
         require('edition_sha256' not in desc, 'unbound source edition')
         return _ORIGINAL_SUPPORT, None
@@ -651,7 +653,7 @@ def _support_stage(G, previous):
     return support, content
 
 
-def _audit_errata(G, events, links):
+def _audit_errata(G, events, links, replay):
     # Reconstruct the common prestate, not the current text or another
     # operation's copy. Incidence is committed in each scoped request.
     groups = defaultdict(list)
@@ -664,6 +666,11 @@ def _audit_errata(G, events, links):
         _paired([e['request'] for e in group])
         snapshots = {e['previous']['uid']: (G.nodes[e['previous']['uid']][0], e['previous']) for e in group}
         require(len(snapshots) == len(group), 'duplicate erratum')
+        start = replay.positions[group[0]['uid']]
+        for ref, edits in replay.units.items():
+            later = next((e for e in edits if replay.positions[e['uid']] >= start), None)
+            if later:
+                snapshots.setdefault(ref, ('LegalUnit', later['previous']))
         pre = g.Graph()
         pre.nodes = ChainMap(snapshots, G.nodes)
         for e in group:
@@ -684,7 +691,8 @@ def _audit_errata(G, events, links):
                 origin['status'] = previous['status']
                 support = [p for l, p in G.nodes.values() if l in ('Rationale', 'ReviewDecision', 'EvidenceAnchor')
                            and p.get('revision') == uid]
-                required, _ = _support_stage(G, previous)
+                desc = replay.node('SourceArtifact', 'file:' + origin['artifact'])
+                required, _ = _support_stage(desc, previous)
                 require(digest(sorted(support, key=lambda x: x['uid'])) == required, 'retired support')
                 anchors = [f'anchor:{uid}:{i}' for i in (0, 1)]
                 require(links[uid, 'ANALYSIS'] == ['run:' + origin['artifact']] and
@@ -704,9 +712,19 @@ def _audit_errata(G, events, links):
                     anchor = G.nodes[aid][1]
                     require(anchor['locator'] == a['locator'] and anchor['role'] == a['anchor_role'] and
                             anchor['quote'] == a['quote'] and links[aid, 'DERIVED_FROM'] ==
-                            ([G.nodes[_REGISTERED][1]['text_revision']] if n else []), 'registered anchor')
+                            ([replay.unit(_REGISTERED, e)['text_revision']] if n else []), 'registered anchor')
             else:
                 require(_unit(pre, row, previous, key) == result, 'erratum projection')
+                for prior_item in row['proposal']['incident']:
+                    affected = prior_item['uid']
+                    if affected == _DEPENDENT:
+                        continue
+                    hint = replay.node('RelationAssertion', affected)
+                    require(hint['origin'] == prior_item['origin'] and
+                            hint['content_sha256'] == prior_item['content_sha256'] and
+                            hint.get('prior_status', hint['status']) in ('hint', 'open', 'historical'),
+                            'retained hint provenance')
+                    replay.original(hint, replay.node('Occurrence', hint['origin']))
             require(label == 'Occurrence' and digest(origin) == _ERRATA[uid][1], 'erratum original')
 
 
@@ -721,14 +739,17 @@ def audit_history(G):
                 require(unit[field] in ids, 'orphan erratum')
     if not rows:
         return
+    from provenance import GraphAccess, Replay
+    replay = Replay(GraphAccess(G), rows)
     links = defaultdict(list)
     for s, k, t, _ in G.edges:
         if (k in ('REVIEW', 'DECISION', 'PROJECTS', 'DERIVED_FROM', 'MANIFESTATION', 'ANCHOR', 'ANCHORS_IN')
                 or (s == _DEPENDENT and k == 'ANALYSIS')
                 or (s.startswith('manifest:revision:') and k in ('ORIGIN', 'REFERS_TO'))):
             links[s, k].append(t)
-    _audit_errata(G, rows, links)
+    _audit_errata(G, rows, links, replay)
     last, retired = {}, set()
+    assertions = set()
     for event in rows:
         key, row = event['uid'], event['request']
         previous, result = event['previous'], event['result']
@@ -744,23 +765,24 @@ def audit_history(G):
                                 retired_by=key, superseded_by=result['uid'] if result else '',
                                 retirement_reason=row['reason'])
                 if uid == _DEPENDENT and _scoped(row):
-                    _, content = _support_stage(G, previous)
+                    occurrence = replay.node('Occurrence', previous['origin'])
+                    desc = replay.node('SourceArtifact', 'file:' + occurrence['artifact'])
+                    _, content = _support_stage(desc, previous)
                     if content is not None:
+                        import public_view
+                        for field in ('reasoning', 'details', 'assessment', 'gap'):
+                            expected[field] = public_view.encoded(expected[field])
                         expected['edition_content_sha256'] = content
                 require(current == expected, 'retirement drift')
                 retired.add(uid)
+                assertions.add(uid)
         if result:
             uid = result['uid']
             require(uid not in retired and (row['action'] in UNIT or uid not in last), 'revision cycle')
             last[uid] = result
             if row['action'] not in UNIT:
-                anchors = row['proposal']['evidence']
-                require(len(links[uid, 'ANCHOR']) == len(anchors), 'revision evidence count')
-                for n, a in enumerate(anchors):
-                    aid = f'anchor:{uid}:{n}'
-                    require(aid in links[uid, 'ANCHOR'] and G.nodes[aid][1]['details'] == enc(a) and
-                            links[aid, 'ANCHORS_IN'] == [a['canonical_ref']] and
-                            links[aid, 'MANIFESTATION'] == [f'manifest:{key}:{n}'], 'revision evidence drift')
+                assertions.add(uid)
+        _validate_reviews(row)
         require(len(links[key, 'DECISION']) == 2, 'revision review count')
         for report in row['reviews']:
             rid = f"review:{key}:{report['round']}"
@@ -777,6 +799,15 @@ def audit_history(G):
                     p['origin'] == proof['prior']['origin'], 'revision source drift')
     for uid in last.keys() - retired:
         require(G.nodes[uid][1] == last[uid], 'current revision drift')
+    for uid in sorted(assertions):
+        p = replay.node('RelationAssertion', uid)
+        occurrence = replay.node('Occurrence', p['origin'])
+        if 'revision_event' in p:
+            replay.overlay(p, occurrence)
+        else:
+            desc = replay.node('SourceArtifact', 'file:' + occurrence['artifact'])
+            pinned = _PROJECTED_SUPPORT if uid == _DEPENDENT and 'edition' in desc else None
+            replay.original(p, occurrence, pinned=pinned)
 
 
 def augment_view(G, view):
