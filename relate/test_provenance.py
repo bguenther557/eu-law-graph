@@ -64,11 +64,41 @@ class Provenance(unittest.TestCase):
             data[0]['validation'] = {'finding': 'Fixture analysis before editing.'}
             for item in data[0]['canonical_edges']:
                 item['evidence'][1]['note'] = 'Fixture anchor note before editing.'
+            data[0]['canonical_edges'][0]['source_occurrence_references'] = ['/units/0']
             decisions[0, '/canonical_edges/0']['links'] = [[0, '/units/0']]
             return build(data, [g.source('paired.json', data[0])], units, aliases, tree, comparisons, decisions)
 
         with patch.object(g, 'materialize', with_source_fields):
             return scoped.Support.paired(self)
+
+    def test_original_reference_rejects_retargeting_all_mirrors(self):
+        source = self.paired()
+        G = self.G
+        a = G.nodes[self.old][1]
+        origin = G.nodes[a['origin']][1]
+        desc = {'blob': origin['artifact']}
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td)
+            with reopen(G, path / 'original.rl') as reader:
+                self.assertEqual(reader.explain(self.old)['occurrence']['links'], [[0, '/units/0']])
+            g.open_graph(path / 'original.rl')
+            for ptrs in (('/units/1',), (), ('/units/0', '/units/0')):
+                H = deepcopy(G)
+                o = H.nodes[origin['uid']][1]
+                remove(H, o['uid'], 'REFERS_TO', g.occ(desc, '/units/0'))
+                for ptr in ptrs:
+                    H.link(o['uid'], 'REFERS_TO', g.occ(desc, ptr))
+                links = [[0, ptr] for ptr in ptrs]
+                o['links'] = g.enc(links)
+                o['assessment'] = H.nodes[self.old][1]['assessment'] = g.enc(dict(g.parse(o['assessment']), links=links))
+                target = path / 'changed.rl'
+                with self.subTest(ptrs=ptrs), reopen(H, target) as reader:
+                    self.assertEqual(g.recover(target)[1], [source])
+                    with self.assertRaisesRegex(ValueError, 'occurrence reference'):
+                        reader.explain(self.old)
+                    with self.assertRaisesRegex(ValueError, 'occurrence reference'):
+                        g.open_graph(target)
+                target.unlink()
 
     def test_retired_reference_cannot_be_added_at_reopen(self):
         self.paired()
@@ -219,6 +249,39 @@ class Provenance(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, 'source anchor|source review inventory'):
                             reader.explain(uid)
+
+    def test_native_reopen_binds_non_assertion_member_review_to_source_round(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td)
+            req = member.linked()
+            req['predecessor'] = successor_fixture.Successor().base(path / 'base.rl')
+            req = member.review(req)
+            clean = successor.extend(path / 'base.rl', req)
+            desc = g.source('change-' + req['operation_id'] + '.json', g.parse(g.enc(req)))
+            i, report = next((i, r) for i, r in enumerate(req['cross']['reviews']) if r['subject'] == '/cross/pairs/0')
+            origin = g.occ(desc, f'/cross/reviews/{i}')
+            rid = 'review:' + origin
+            run = 'run:' + desc['blob']
+            for mode in ('control', 'decision', 'missing', 'wrong round'):
+                G = deepcopy(clean)
+                record = G.nodes[rid][1]
+                self.assertEqual(record['revision'], '')
+                if mode == 'decision':
+                    record['details'] = g.enc(dict(report, decision='unrelated synthetic decision'))
+                elif mode == 'missing':
+                    remove(G, run, 'DECISION', rid)
+                    remove(G, rid, 'ORIGIN', origin)
+                    del G.nodes[rid]
+                elif mode == 'wrong round':
+                    record['details'] = g.enc(dict(report, round=2))
+                with self.subTest(mode=mode), reopen(G, path / (mode + '.rl')):
+                    self.assertEqual(g.recover(path / (mode + '.rl'))[1][-1], req)
+                    if mode == 'control':
+                        row = g.open_graph(path / (mode + '.rl')).nodes[rid][1]
+                        self.assertEqual(g.parse(row['details']), report)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'provenance node: ReviewDecision|source decision'):
+                            g.open_graph(path / (mode + '.rl'))
 
     def test_retire_then_correct_does_not_move_the_historical_anchor(self):
         G = f.fixture()
