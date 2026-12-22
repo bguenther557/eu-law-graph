@@ -6,6 +6,9 @@ import delta, graph as g, successor, versioning as v, public_view
 CHECKS='official_sources rights attribution language privacy complete_inventory instrument_reviews case_law impact samples both_directions footnotes implicit terminological omissions rejected zero_pairs inherited_gaps revision_lineage projections duplicate_check version notes'.split()
 FIELDS='schema operation_id predecessor parent_manifest_sha256 run_id lane changes revisions qa document_key source_sha256 date notes version issues'
 DISCLAIMER='The .rl file and all other repository content are AI-generated.'
+# The old global projection is part of exactly one published operation's replay.
+_V101_OPERATION='7901615ca8dca993395a8b62d2d8c6b04b3693271fe024d36aa7fd417188b00c'
+_V101_REQUEST='a40a0729632486dbacc056aa4d4566b2cd5bc6a09c4ab3e9b6ccd697f28b427e'
 
 def subject(r):return delta.digest(r,'operation_id','qa')
 def documents(r):return [{k:c[k] for k in ('document_key','source_sha256')} for c in r['changes']]
@@ -94,6 +97,12 @@ def fold(G,r,m):
         if l=='Change':g.require(g.parse(p['details']).get('run_id')!=r['run_id'],'run already released')
     version,level,contract=v.policy(G,m);before=v.inventory(G)
     g.require(G.fingerprint()==prev,'changed predecessor')
+    historical=op==_V101_OPERATION
+    if historical:
+        g.require(r['parent_manifest_sha256']==v.BASE_MANIFEST and g.digest(r)==_V101_REQUEST,
+                  'historical editorial replay binding')
+    translations=[] if historical else public_view.translations(G,r['notes'])
+    inherited=None if historical else public_view.inherited_text(G)
     del G.nodes['release']
     if r['revisions']:
         import revisions
@@ -103,7 +112,8 @@ def fold(G,r,m):
     if r['revisions'] and cases:
         import judgments
         judgments.apply(G,cases,op,prev)
-    public_view.apply(G)
+    if historical:
+        public_view.apply(G)
     members=[];identities,judgments,sources=check_unique(G)
     for c in r['changes']:
         key=c['document_key'];work=delta.work(key)
@@ -115,12 +125,16 @@ def fold(G,r,m):
         if r['lane']=='special':g.require(initial_scope(key),'initial scope')
         members.append(dict(successor.append(G,c,prev),operation_id=c['operation_id']))
         identities,judgments,sources=check_unique(G)
+    if inherited is not None:
+        final=public_view.inherited_text(G)
+        g.require(all(final.get(uid)==row for uid,row in inherited.items()),'inherited source or commentary drift')
     after=v.inventory(G);delta_stats=v.measure(before,after,version,level)
     g.require(r['version']==delta_stats['version'],'incorrect release version: expected '+delta_stats['version'])
     g.require(not any(l=='LegalUnit' and p['type']=='judicial_decision' and not p['ecli'] for l,p in G.nodes.values()),'judicial identity')
     details={k:r[k] for k in ('document_key','source_sha256','parent_manifest_sha256','version','date','run_id','issues','notes','qa','lane')}
     details.update(ontology=contract,documents=documents(r),members=members,delta=delta_stats,request_sha256=g.digest(r),
         revision_order=[x['issue_key'] for x in r['revisions']],revision_scopes=revision_scopes(r['revisions']),revisions_sha256=g.digest(r['revisions']),artifact=op,summary=r['notes'].split('## TL;DR\n',1)[1].strip().split('\n\n',1)[0])
+    if translations:details['editorial_translations']=translations
     g.seal(G,op,prev,details);return G
 
 def extend(path,req,manifest):
