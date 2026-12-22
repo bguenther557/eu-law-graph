@@ -2,6 +2,7 @@
 import base64
 import datetime as dt
 import os,re,json,hashlib,urllib.request,urllib.error,sys,runpy
+from http.client import IncompleteRead
 from pathlib import Path
 WIRE = runpy.run_path(str(Path(__file__).resolve().with_name('transport.py')))
 REPO='bguenther557/eu-law-graph'
@@ -418,7 +419,7 @@ def main(verify_only=False):
         publication_guard(commit)
         try:
             api(path, 'PATCH', dict(draft=False, prerelease=False, make_latest='false'))
-        except (OSError, ValueError):
+        except (OSError, ValueError, IncompleteRead):
             if api(path)['draft'] is not False:
                 raise
     readback = api(path)
@@ -523,7 +524,7 @@ def activate_pointer(fields, raw, ticket):
     need(WIRE['blob'](pointer_at(fields['head'])) == fields['pointer'], 'pinned pointer differs')
     try:
         result = graphql_commit(fields, raw, ticket)
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, IncompleteRead):
         # A lost response is not a rejection. Follow the pointer's own history
         # at a pinned tip; an unrelated follow-up commit is not the activation.
         result = api('/commits/main')['sha']
