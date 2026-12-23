@@ -64,8 +64,10 @@ def append(G,req,prev):
             reviews=replay.member_reviews(stored, row, datum, row.get('revision', ''))
             if row.get('revision'):
                 replay.links(row['revision'], 'REVIEW', ['review:'+row['uid'], *reviews], 'member assertion review links')
-    at=inst['metadata']['source_attributions']['records'][0];src=origin('/instrument/metadata/source_attributions/records/0')
-    vid=G.put('SourceManifestation','meta:'+src,origin=src,sha256=req['source_sha256'],url=req['official_url'],details=g.enc(at));G.link(vid,'ORIGIN',src);G.link('expr:'+key,'MANIFESTATION',vid)
+    import delta
+    if key != delta.NIS_KEY:  # NIS2 projects both witnesses together at materialization.
+        at=inst['metadata']['source_attributions']['records'][0];src=origin('/instrument/metadata/source_attributions/records/0')
+        vid=G.put('SourceManifestation','meta:'+src,origin=src,sha256=req['source_sha256'],url=req['official_url'],details=g.enc(at));G.link(vid,'ORIGIN',src);G.link('expr:'+key,'MANIFESTATION',vid)
     for u in inst['case_law']:
         a=u['decision'];src=origin(units[u['canonical_ref']]['ptr']+'/decision');mid=G.put('SourceManifestation','meta:'+src,origin=src,sha256=a['source_sha256'],url=a['official_url'],details=g.enc(a));G.link(mid,'ORIGIN',src);G.link('judgment:'+u['canonical_ref'],'MANIFESTATION',mid)
     g.require(registered(G)==sorted([*registry,key]),'unexpected registry change')

@@ -72,6 +72,10 @@ def validate_member(G, request, predecessor, registry):
     url = ('url', request['official_url'])
     require(source not in seen and url not in seen, 'duplicate instrument source')
     seen.update((source, url))
+    for witness in d.first_admission_sources(request).values():
+        source, url = ('source', witness['source_sha256']), ('url', witness['official_url'])
+        require(source not in seen and url not in seen, 'duplicate first-admission witness')
+        seen.update((source, url))
     inst = request['instrument']
     for node in inst['case_law']:
         d.judgment(node, seen, inst['metadata'])

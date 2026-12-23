@@ -50,6 +50,7 @@ def _validate(r, predecessor, registry, known, existing_judgments):
     require(key not in registry, 'already registered')
     require(type(known) is dict and all(type(k) is type(v) is str for k, v in known.items()), 'known_units')
     require(not any(k.startswith(key + '/') for k in known), 'unit namespace collision')
+    first_admission_sources(r)
     release(r, registry, known)
     nodes = inventory(r)
     new_judgments(r['instrument']['case_law'], known, existing_judgments)
@@ -112,6 +113,100 @@ FINAL_GUIDANCE = {
     'commission-guidance:C2025-7719-FINAL@final:eng': (NEWSROOM + '118340',
         '13481bd90108505c477165c8aefb13dbe7a83847bad0e983e09115f78aeefe78', '2025-11-19'),
 }
+
+
+def pdf_key(key):
+    """Reserved issuer-PDF namespace, including unsupported spellings. Never normalize a key."""
+    return type(key) is str and ('-guidance:' in key.casefold()
+                                 or (key.startswith('celex:') and '@final:' in key.casefold()))
+
+
+def bind_pdf_digest(key, h):
+    # Reverse check prevents moving pinned bytes under a CELEX or a sibling work.
+    if not pdf_key(key) and not any(h == pin[1] for pin in FINAL_GUIDANCE.values()):
+        return False
+    require(type(key) is str and key in FINAL_GUIDANCE, 'unregistered final PDF expression')
+    require(h == FINAL_GUIDANCE[key][1], 'source_sha256: final PDF')
+    return True
+
+
+def bind_pdf_source(key, url, h):
+    if bind_pdf_digest(key, h):
+        require(url == FINAL_GUIDANCE[key][0], 'official_url: final PDF')
+        return True
+    require(not any(url == pin[0] for pin in FINAL_GUIDANCE.values()), 'misassigned final PDF URL')
+    return False
+
+
+def check_discovery_pdf(key, url, h):
+    """Keep unrelated catalogue leads discoverable; do not extend the handoff allowlist."""
+    if (type(key) is str and not key.casefold().startswith(('commission-guidance:', 'enisa-guidance:'))
+            and not any(url == p[0] or h == p[1] for p in FINAL_GUIDANCE.values())):
+        return False
+    return bind_pdf_source(key, url, h)
+
+
+def bind_pdf_metadata(key, meta):
+    """Identity mirrors only. Full metadata, source QA and authorization are separate gates."""
+    require(type(key) is str and key in FINAL_GUIDANCE, 'unregistered final PDF expression')
+    url, h, day = FINAL_GUIDANCE[key]
+    require(type(meta) is dict and meta.get('document_key') == key and 'celex' in meta
+            and meta['celex'] is None and meta.get('document_date') == day
+            and meta.get('akn4eu_frbr_language') == 'en' and meta.get('akn4eu_root_element') == 'doc'
+            and meta.get('akn4eu_frbrprescriptive') is False
+            and meta.get('akn4eu_document_name') == ('REPORT' if key == ENISA else 'COMMUNIC')
+            and (key != ENISA or meta.get('publication_date') == day), 'final PDF metadata')
+    ledger = meta.get('source_attributions')
+    require(type(ledger) is dict and ledger.get('schema') == 'eu-legal-to-json/source-attribution@1.0',
+            'final PDF attribution ledger')
+    rows = ledger.get('records')
+    provider = 'European Union Agency for Cybersecurity' if key == ENISA else 'European Union'
+    require(type(rows) is list and len(rows) == 1 and type(rows[0]) is dict
+            and rows[0].get('id') == 'official' and rows[0].get('provider') == provider
+            and rows[0].get('official_url') == url and rows[0].get('source_sha256') == h,
+            'final PDF source attribution')
+
+
+def bind_pdf_member(c):
+    """Recheck the pin even on a self-consistently rehashed handoff."""
+    require(type(c) is dict, 'invalid PDF member')
+    key, h = c.get('document_key'), c.get('source_sha256')
+    inst, pub = c.get('instrument'), c.get('publication')
+    meta = inst.get('metadata') if type(inst) is dict else None
+    if not bind_pdf_source(key, c.get('official_url'), h):
+        require(not (type(meta) is dict and pdf_key(meta.get('document_key'))) and
+                not (type(pub) is dict and pdf_key(pub.get('document_key'))), 'displaced final PDF metadata')
+        return False
+    bind_pdf_metadata(key, meta)
+    require(type(pub) is dict and pub.get('document_key') == key and pub.get('source_sha256') == h,
+            'final PDF publication binding')
+    return True
+
+
+def bind_pdf_order(q):
+    """The journal, recovery and wire validators must agree on every selected PDF."""
+    changes = q.get('changes', [])
+    issues = q.get('issues', {})
+    require(type(changes) is list and type(issues) is dict, 'invalid PDF order')
+    selected = set()
+    for c in changes:
+        if not bind_pdf_member(c):
+            continue
+        key = c['document_key']
+        require(c.get('schema') == 'akn4eu/change@1' and c.get('predecessor') == q.get('predecessor')
+                and c.get('operation_id') == digest(c, 'operation_id'), 'final PDF member commitment')
+        require(key not in selected and type(issues.get(key)) is int and issues[key] > 0,
+                'duplicate or unbound final PDF')
+        selected.add(key)
+    require(selected == {k for k in issues if pdf_key(k)}, 'unmatched final PDF issue')
+    if selected:
+        revisions = q.get('revisions')
+        require(type(revisions) is list and all(type(row) is dict and not pdf_key(row.get('issue_key'))
+                for row in revisions), 'final PDF is not a revision issue')
+        require(type(q.get('run_id')) is str and q.get('document_key') == 'batch:' + q['run_id']
+                and q.get('source_sha256') == digest([c.get('source_sha256') for c in changes]),
+                'final PDF batch commitment')
+    return bool(selected)
 
 
 def issue_date(celex):
@@ -227,9 +322,8 @@ def release(r, registry, known):
     key = r['document_key']
     celex, _ = expression(key)
     official(key, r['official_url'])
-    if key in FINAL_GUIDANCE:
-        require(r['source_sha256'] == FINAL_GUIDANCE[key][1], 'source_sha256: final PDF')
-    elif r['official_url'].startswith(CELLAR):
+    bind_pdf_source(key, r['official_url'], r['source_sha256'])
+    if r['official_url'].startswith(CELLAR):
         require(r['source_sha256'] == XHTML[celex][1], 'source_sha256: official XHTML')
     flags = 'public rights_cleared privacy_checked official_verified'
     grant = r['publication']
@@ -269,7 +363,127 @@ def strings(values, context, required=False):
         prose(value, context)
 
 
+# Closed exception at FIRST admission, not a second work or a revision of an
+# existing unit. Only the exact EN manifestations and the full paragraph are
+# supported. Source reflow is frozen; neither fuzzy matching nor URL inference.
+NIS_KEY = 'celex:32022L2555@oj:eng'
+NIS_UNIT = NIS_KEY + '/article-Art19-Para1'
+NIS_NOTICE = '32022L2555R(04)'
+NIS_DATE = '2023-12-22'
+NIS_URL = CELLAR + '8df003b8-a087-11ee-b164-01aa75ed71a1.0002.03/DOC_1'
+NIS_HASH = 'fa8913a509771efdab0418a38f7381f1d01b8340d9638ff004b7d2f418172c75'
+NIS_ORIGINAL = 'ba2b7b20c54f83f22ca5eba1be0b145b5151341eba10842e6d9c00a29f7fe720'
+NIS_READING = '213e2bb268f797b5ee332fbb236829fb43fc6d1e1cc13c4deaad925db87b1d0b'
+_NIS_QUOTE = ('On page 125, Article 19(1), first sentence: '
+              'for: ‘1. The Cooperation Group shall, on 17 January 2025, establish, with the assistance …’, '
+              'read: ‘1. The Cooperation Group shall, by 17 January 2025, establish, with the assistance …’.')
+_NIS_CREDIT = ('© European Union. Directive (EU) 2022/2555, OJ L 333, 27 December 2022, pp. 80–152, '
+               'original English edition. Publications Office of the European Union, EUR-Lex. '
+               'Whitespace reflowed. Article 19(1) is a derived reading applying the English corrigendum '
+               '32022L2555R(04); the original is preserved. Not an authentic or consolidated edition. '
+               'No endorsement or relicensing of third-party material.')
+
+
+def _nis_records(original, verified_on):
+    require(isinstance(original, str) and sha(original) == NIS_ORIGINAL and original[32:34] == 'on',
+            'NIS2: original Article 19(1)')
+    require(date(verified_on) >= date(NIS_DATE), 'NIS2: premature verification')
+    path, pin = XHTML['32022L2555']
+    return [dict(id='official', provider='European Union', official_url=CELLAR + path,
+                 source_sha256=pin, verified_on=verified_on, notice=_NIS_CREDIT),
+            dict(id='official-r04', provider='European Union', official_url=NIS_URL, source_sha256=NIS_HASH,
+                 verified_on=verified_on, celex=NIS_NOTICE, published_on=NIS_DATE, language='en',
+                 notice='© European Union. OJ L, 2023/90206, 22 December 2023. English corrigendum. '
+                        'Read together with the original English text; not an official consolidation.',
+                 canonical_ref=NIS_UNIT, locator='Page 125, Article 19(1), first sentence',
+                 quote=_NIS_QUOTE, quote_sha256=sha(_NIS_QUOTE), oj_text=original,
+                 oj_text_sha256=NIS_ORIGINAL, start=32, before='on', after='by', text_sha256=NIS_READING)]
+
+
+def nis_reading(records, unit):
+    """Verify the complete source pair and both readings independently of admission flags."""
+    require(type(records) is list and len(records) == 2 and all(type(x) is dict for x in records),
+            'NIS2: original and EN R(04) required')
+    original = records[1].get('oj_text')
+    expected = _nis_records(original, records[1].get('verified_on'))
+    require(digest(records) == digest(expected), 'NIS2: notice or attribution drift')
+    corrected = original[:32] + 'by' + original[34:]
+    require(unit['canonical_ref'] == NIS_UNIT and unit['type'] == 'article_paragraph' and
+            unit['locator'] == 'Article 19(1)' and unit['text'] == corrected and
+            unit['text_sha256'] == sha(corrected) == NIS_READING, 'NIS2: corrected reading drift')
+    return dict(text_basis='derived_corrigendum', text_source_celex=NIS_NOTICE,
+                notice_date=NIS_DATE, text_as_of=NIS_DATE, oj_text=original, oj_text_sha256=NIS_ORIGINAL)
+
+
+def _nis_node(inst):
+    nodes = [n for n in inst['nodes'] if n['id'] == 'article-Art19-Para1' or
+             n['canonical_ref'] == NIS_UNIT or n['locator'] == 'Article 19(1)' or
+             n['text_sha256'] in (NIS_ORIGINAL, NIS_READING)]
+    require(len(nodes) == 1 and nodes[0]['id'] == 'article-Art19-Para1' and
+            nodes[0]['source_page_start'] == nodes[0]['source_page_end'] == 125 and
+            nodes[0]['section_path'][-1:] == ['Article 19 Peer reviews'] and
+            [e['target'] for e in inst['structural_edges'] if e['source'] == nodes[0]['id']] ==
+            ['heading-article-19'], 'NIS2: missing, ambiguous or displaced paragraph')
+    return nodes[0]
+
+
+def first_admission_sources(r):
+    """Additional evidence by notice CELEX, never a document/issue/admission key."""
+    require(r.get('source_sha256') != NIS_HASH and r.get('official_url') != NIS_URL,
+            'NIS2: notice is not an instrument')
+    if r['document_key'] != NIS_KEY:
+        return {}
+    path, pin = XHTML['32022L2555']
+    inst = r['instrument']
+    meta = inst['metadata']
+    require((r['official_url'], r['source_sha256']) == (CELLAR + path, pin) and
+            (meta['document_key'], meta['celex'], meta['akn4eu_frbr_language'], meta['document_date'],
+             meta['publication_date'], meta['akn4eu_document_name']) ==
+            (NIS_KEY, '32022L2555', 'en', '2022-12-14', '2022-12-27', 'DIR'), 'NIS2: original identity')
+    records = meta['source_attributions']['records']
+    nis_reading(records, _nis_node(inst))
+    return {NIS_NOTICE: records[1]}
+
+
+def prepare_nis_first_reading(source, oj_bytes, notice_bytes, verified_on):
+    """Produce a NEW source-stage copy before mapping. Never edit a signed member or its evidence."""
+    from copy import deepcopy
+    fields(source, 'document_key official_url source_sha256 metadata nodes headings structural_edges',
+           'NIS2: unmapped extraction only')
+    require(source['document_key'] == NIS_KEY and hashlib.sha256(oj_bytes).hexdigest() == XHTML['32022L2555'][1]
+            and hashlib.sha256(notice_bytes).hexdigest() == NIS_HASH, 'NIS2: manifestation bytes')
+    result = deepcopy(source)
+    node = _nis_node(result)
+    ledger = result['metadata']['source_attributions']
+    require(len(ledger['records']) == 1 and ledger['records'][0]['official_url'] == source['official_url'] and
+            ledger['records'][0]['source_sha256'] == source['source_sha256'] and node['text_sha256'] == NIS_ORIGINAL
+            and all(n['outbound_relations'] == n['inbound_relations'] == []
+                    for n in result['nodes'] + result['headings']), 'NIS2: stale or mapped input')
+    ledger['records'] = _nis_records(node['text'], verified_on)
+    node['text'] = node['text'][:32] + 'by' + node['text'][34:]
+    node['text_sha256'] = sha(node['text'])
+    first_admission_sources(dict(result, instrument=result))
+    return result
+
+
+def validate_attributions(r):
+    key, meta = r['document_key'], r['instrument']['metadata']
+    published = date(meta['publication_date'])
+    ledger = meta['source_attributions']
+    fields(ledger, 'schema records', 'attributions')
+    require(ledger['schema'] == 'eu-legal-to-json/source-attribution@1.0', 'attribution schema')
+    extra = first_admission_sources(r)
+    require(len(array(ledger['records'], 'attributions')) == 1 + len(extra), 'source attribution')
+    src = ledger['records'][0]
+    fields(src, 'id provider official_url source_sha256 verified_on notice', 'attribution')
+    provider = 'European Union Agency for Cybersecurity' if key == ENISA else 'European Union'
+    require(src['id'] == 'official' and src['provider'] == provider and src['official_url'] == r['official_url']
+            and src['source_sha256'] == r['source_sha256'] and date(src['verified_on']) >= published, 'source attribution')
+    prose(src['notice'], 'attribution notice')
+
+
 def metadata(r):
+    bind_pdf_source(r['document_key'], r['official_url'], r['source_sha256'])
     inst, key = r['instrument'], r['document_key']
     celex, lang = expression(key)
     guide = celex is None or celex.startswith('5')
@@ -307,16 +521,7 @@ def metadata(r):
         require(published >= dt.date(2023, 10, 1) and published.year == int(celex[1:5]), 'publication date')
     elif celex.startswith('0'):
         require(published.isoformat().replace('-', '') == celex[-8:], 'edition date')
-    ledger = meta['source_attributions']
-    fields(ledger, 'schema records', 'attributions')
-    require(ledger['schema'] == 'eu-legal-to-json/source-attribution@1.0', 'attribution schema')
-    require(len(array(ledger['records'], 'attributions')) == 1, 'source attribution')
-    src = ledger['records'][0]
-    fields(src, 'id provider official_url source_sha256 verified_on notice', 'attribution')
-    provider = 'European Union Agency for Cybersecurity' if key == ENISA else 'European Union'
-    require(src['id'] == 'official' and src['provider'] == provider and src['official_url'] == r['official_url']
-            and src['source_sha256'] == r['source_sha256'] and date(src['verified_on']) >= published, 'source attribution')
-    prose(src['notice'], 'attribution notice')
+    validate_attributions(r)
     audit = meta['case_law_research']
     fields(audit, 'cutoff_date non_exhaustive result', 'case law')
     require(audit['non_exhaustive'] is True and date(audit['cutoff_date']) >= date(meta['document_date']), 'case law audit')
@@ -463,6 +668,13 @@ def local_semantics(e, source, target):
     direction(e, source['canonical_ref'], target['canonical_ref'], relation == 'contrasts_with')
 
 
+def native_attribution(anchor, node):
+    attribution = node['id'] if 'decision' in node else 'official'
+    if node['canonical_ref'] == NIS_UNIT and anchor['char_start'] < 34 and anchor['char_end'] > 32:
+        attribution = 'official-r04'  # Joint reading, not the original alone.
+    require(anchor['source_attribution_id'] == attribution, 'attribution')
+
+
 def native_edges(inst, nodes):
     ids, tuples = set(), set()
     expected = {(local, side): [] for local in nodes for side in ('outbound_relations', 'inbound_relations')}
@@ -488,7 +700,7 @@ def native_edges(inst, nodes):
             require(a['role'] == side, 'anchor role')
             require(a['node_id'] == n['id'] and a['canonical_ref'] == n['canonical_ref'] and
                     a['source_pinpoint'] == n['locator'], 'anchor binding')
-            require(a['source_attribution_id'] == (n['id'] if 'decision' in n else 'official'), 'attribution')
+            native_attribution(a, n)
             require(a['quote_verbatim'] == e[side+'_quote'], 'quote')
             check_quote(a, e[side+'_quote'], n['text'])
         local_semantics(e, nodes[s], nodes[t])

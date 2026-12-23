@@ -155,6 +155,398 @@ def prior(G, uid):
     return dict(uid=uid, origin=p['origin'], row_sha256=digest(p), content_sha256=content)
 
 
+# A mapping correction changes visibility, never source text or legal effect. It
+# must not run through the generic assertion-retirement or text-splice paths.
+MAPPING = 'canonicalize_mapping'
+_ARCHIVE = {'LegalExpression': 'HistoricalExpression', 'LegalUnit': 'HistoricalUnit',
+            'RelationAssertion': 'HistoricalAssertion'}
+
+
+def expression_prior(G, doc):
+    label, p = G.nodes['expr:' + doc]
+    require(label == 'LegalExpression' and p['doc'] == doc and p['language'] == 'eng'
+            and not p['derived'] and p['celex'], 'mapping expression')
+    refs = sorted((uid, u['origin']) for uid, (kind, u) in G.nodes.items()
+                  if kind == 'LegalUnit' and u['doc'] == doc)
+    files = {G.nodes[o][1]['artifact'] for _, o in refs}
+    require(len(files) == 1, 'ambiguous mapping origin')
+    blob = files.pop()
+    root = 'o:' + blob + ':'
+    require(G.nodes[root][0] == 'Occurrence' and G.nodes[root][1]['ptr'] == '', 'mapping root')
+    return dict(uid=p['uid'], origin=root, row_sha256=digest(p), content_sha256=digest(refs))
+
+
+def _mapping_origin(G, p):
+    kind, o = G.nodes[p['origin']]
+    artifact = G.nodes['file:' + o['artifact']][1]
+    require(kind == 'Occurrence' and g.occ(artifact, o['ptr']) == p['origin'], 'mapping occurrence')
+    return dict(path=artifact['path'], blob=artifact['blob'], pointer='json-pointer:' + o['ptr'])
+
+
+def mapping_inventory(G, canonical, alternate):
+    """Produce unadjudicated rows. There is deliberately no default decision."""
+    code, language = d.expression(canonical)
+    require(code and canonical == 'celex:' + code + '@oj:eng' and language == 'en'
+            and alternate == canonical + '~alternative', 'different work, edition or language')
+    primary, other = (expression_prior(G, doc) for doc in (canonical, alternate))
+    require(primary['origin'] != other['origin'] and all(G.nodes[p['uid']][1]['celex'] == code
+            for p in (primary, other)), 'mapping identity')
+    docs = {canonical, alternate}
+    units = {uid: p for uid, (kind, p) in G.nodes.items() if kind == 'LegalUnit' and p['doc'] in docs}
+    for uid, p in units.items():
+        require(uid == p['doc'] + '/' + p['local'] and p['celex'] == code and not p['ecli']
+                and p['text_sha256'] == sha(p['text']), 'invalid mapping unit')
+    revisions = {uid for uid, (kind, p) in G.nodes.items() if kind == 'RelationAssertion'
+                 and (p['src'] in units or p['dst'] in units)}
+    links = []
+    for s, k, t, props in G.edges:
+        if k == 'ANCHORS_IN' and t in units:
+            revisions.add(G.nodes[s][1]['revision'])
+        if k in ('PART_OF', 'UNIT') and (t in units or s in units):
+            require((k == 'UNIT' and t in units and s == 'expr:' + units[t]['doc']) or
+                    (k == 'PART_OF' and s in units and t in units and units[s]['doc'] == units[t]['doc']),
+                    'unaccounted mapping hierarchy')
+            links.append([s, k, t, props])
+    require(Counter(t for s,k,t,_ in links if k == 'UNIT') == Counter(units.keys()), 'mapping membership')
+    support = defaultdict(list)
+    for kind, p in G.nodes.values():
+        if kind in ('Rationale', 'EvidenceAnchor', 'ReviewDecision') and p.get('revision') in revisions:
+            support[p['revision']].append([kind, p])
+    compares = [p for l, p in G.nodes.values() if l == 'Comparison' and any(x + '/' in p['details'] for x in docs)]
+    require(compares, 'missing mapping comparison')
+    proposal = dict(canonical=primary, alternate=other, hierarchy_sha256=digest(sorted(links, key=enc)),
+                    comparisons_sha256=digest(sorted(compares, key=enc)), units=[], assertions=[])
+    for uid in sorted(units):
+        p = units[uid]
+        proposal['units'].append(dict(prior=prior(G, uid), occurrence=_mapping_origin(G,p),
+            unit_type=p['type'], locator=p['locator'], decision=None, targets=[], official_locator=None, reason=None))
+    for uid in sorted(revisions):
+        p = G.nodes[uid][1]
+        require(G.nodes[p['origin']][1]['revision'] == uid, 'mapping assertion occurrence')
+        proposal['assertions'].append(dict(prior=prior(G, uid), occurrence=_mapping_origin(G,p),
+            **{k:p[k] for k in ('src','dst','kind','direction','family','scope','status','identity')},
+            support_sha256=digest(sorted(support[uid], key=enc)), decision=None, official_locator=None, reason=None))
+    return proposal
+
+
+def _address(unit):
+    # Normalize known label spellings, never the boundaries between numbers.
+    kind, local = unit['type'], unit['local']
+    if kind == 'annex_point':
+        annex = re.fullmatch(r'annex-(?:([IVXLCDM]+)-)?(?:(?:Class|class-)([IVXLCDM]+)-)?'
+                             r'(?:Point|point-)([0-9]+(?:-[0-9]+)*)', local)
+        if annex:
+            return kind, annex[1], annex[2], tuple(annex[3].split('-'))
+    if kind in ('article_paragraph', 'point', 'subunit'):
+        article = (re.fullmatch(r'article-Art([0-9]+)-Para([0-9]+)(?:-subunit-([0-9]+))?', local) or
+                   re.fullmatch(r'article-([0-9]+)-paragraph-([0-9]+)(?:-subunit-([0-9]+))?', local))
+        if article:
+            return kind, article[1], article[2], article[3]
+    return kind, local
+
+
+def mapping_check(G, row):
+    """Data preflight only. No approval or new relation can be inferred from it."""
+    p = row['proposal']
+    canonical, alternate = (p[k]['uid'].removeprefix('expr:') for k in ('canonical','alternate'))
+    expected = mapping_inventory(G, canonical, alternate)
+    require(row['action'] == MAPPING and row['prior'] == expected['alternate'], 'mapping precondition')
+    require(len(row['sources']) == 1, 'mapping source count')
+    witness = row['sources'][0]
+    ref = witness['prior']['uid']
+    unit = G.nodes[ref][1]
+    code = unit['celex']
+    require(code in _ERRATA_XHTML and unit['doc'] == canonical and witness['celex'] == code
+            and witness['prior'] == prior(G, ref) and witness['locator'] == unit['locator']
+            and witness['quote'] and witness['quote'] in unit['text'] and sha(witness['quote']) == witness['quote_sha256'],
+            'mapping witness')
+    item, h, date = _ERRATA_XHTML[code]
+    require((witness['official_url'], witness['source_sha256'], witness['published_on']) == (d.CELLAR + item, h, date),
+            'mapping manifestation')
+    for part in ('units', 'assertions'):
+        require(len(d.array(p[part], part)) == len(expected[part]), 'mapping census')
+        for entry, blank in zip(p[part], expected[part]):
+            fields = ('reason', 'official_locator', 'decision') + (('targets',) if part == 'units' else ())
+            for k in fields:
+                blank[k] = entry[k]
+            for k in ('reason', 'official_locator'):
+                d.prose(entry[k], 'missing mapping ' + k)
+    require(enc(p) == enc(expected), 'mapping ledger drift')
+    alt = set()
+    active = {x['prior']['uid'] for x in p['units'] if G.nodes[x['prior']['uid']][1]['doc'] == canonical}
+    # Legacy typed points may have a container pointer but no PART_OF edge.
+    by_origin = {x['prior']['origin']: x['prior']['uid'] for x in p['units']}
+    children = defaultdict(set)
+    for origin, uid in by_origin.items():
+        if '/akn4eu_sub_units/' in origin:
+            parent = by_origin.get(origin.rsplit('/akn4eu_sub_units/', 1)[0])
+            require(parent is not None, 'ambiguous aggregate')
+            children[parent].add(uid)
+    for s,k,t,_ in G.edges:
+        if k == 'PART_OF' and G.nodes[s][1]['doc'] == alternate:
+            children[t].add(s)
+
+    # Cross-type aliases are exceptions for these public baseline occurrences,
+    # not a rule that a point number can stand in for its parent paragraph.
+    def at(origin, ref, kind):
+        return by_origin.get(origin) == ref and G.nodes[ref][1]['type'] == kind
+
+    exceptions, splits = {}, {}
+    if code == '32025R2392':
+        legacy = 'o:57db24da2ee12b82b4002e31bc01650b95ec2235:'
+        registered = 'o:90b7fa31dd0bff5634a352c2db9614ebdec39325:'
+        citation = alternate + '/preamble-citation-1'
+        basis = canonical + '/preamble-legal-basis'
+        if (at(legacy + '/metadata/akn4eu_preamble/akn4eu_citations/0', citation, 'preamble_citation') and
+                at(registered + '/preamble/0', basis, 'preamble_legal_basis')):
+            exceptions[citation] = basis
+        aggregate = alternate + '/article-Art1-Para1'
+        origin = legacy + '/recitals_and_articles/9'
+        if at(origin, aggregate, 'article_paragraph'):
+            points = {aggregate + f'-subunit-{n}': canonical + f'/article-1-paragraph-{n}' for n in (1, 2)}
+            require(children[aggregate] == points.keys() and
+                    not any(points.keys() & ids for ref, ids in children.items() if ref != aggregate) and
+                    all(at(origin + f'/akn4eu_sub_units/{i}', child, 'point') and
+                        at(registered + f'/article_paragraphs/{i}', target, 'article_paragraph')
+                        for i, (child, target) in enumerate(points.items())), 'ambiguous aggregate')
+            splits[aggregate] = set(points.values())
+            exceptions.update(points)
+    for entry in p['units']:
+        uid = entry['prior']['uid']
+        u = G.nodes[uid][1]
+        decision, targets = entry['decision'], d.array(entry['targets'], 'mapping targets')
+        require(len(set(targets)) == len(targets) and set(targets) <= active, 'invalid mapping targets')
+        if uid in active:
+            require(decision == 'retain' and not targets, 'registered unit change')
+            continue
+        alt.add(uid)
+        if u['type'] in ('article','annex_header','annex_class','preamble_acting_entity','preamble_enacting_formula'):
+            require(decision == 'archive' and not targets, 'unmatched structure needs explicit archive')
+        elif uid in splits or (u['type'] == 'article_paragraph' and children[uid]):
+            require(decision == 'split' and set(targets) == splits.get(uid), 'ambiguous aggregate')
+        elif uid in exceptions:
+            require(decision == 'alias' and targets == [exceptions[uid]], 'wrong alias')
+        else:
+            require(decision == 'alias' and len(targets) == 1 and
+                    _address(u) == _address(G.nodes[targets[0]][1]), 'wrong alias')
+    hints = set()
+    for entry in p['assertions']:
+        uid = entry['prior']['uid']
+        ends = {entry['src'], entry['dst']}
+        if ends & alt:
+            require(ends <= alt and entry['status'] == 'hint' and entry['decision'] == 'archive_hint',
+                    'alternate assertion requires an unpromoted historical hint')
+            hints.add(uid)
+        else:
+            require(ends & active and ((entry['status'] == 'historical' and entry['decision'] == 'preserve_history') or
+                    (entry['status'] in ('confirmed','hint','open','structure') and entry['decision'] == 'retain')),
+                    'unsupported registered assertion change')
+    require(all(G.nodes[s][1]['revision'] in hints for s,k,t,_ in G.edges if k == 'ANCHORS_IN' and t in alt),
+            'alternate evidence outside historical hints')
+    return alt, hints
+
+
+def _mapping_conflicts(rows):
+    for mapping in rows:
+        if mapping['action'] != MAPPING:
+            continue
+        touched = {r['prior']['uid'] for k in ('units','assertions') for r in mapping['proposal'][k]}
+        touched.add(mapping['prior']['uid'])
+        for row in rows:
+            if row is not mapping:
+                require((row['prior'] or {}).get('uid') not in touched and
+                        not any(w['prior']['uid'] in touched for w in row['sources']),
+                        'simultaneous mapping edit requires separate review')
+
+
+def _mapping_labels(row):
+    p = row['proposal']
+    return {p['alternate']['uid']: 'HistoricalExpression',
+            **{x['prior']['uid']: 'HistoricalUnit' for x in p['units'] if x['decision'] != 'retain'},
+            **{x['prior']['uid']: 'HistoricalAssertion' for x in p['assertions'] if x['decision'] == 'archive_hint'}}
+
+
+def _project_mapping(work, row, event, op, number, order):
+    # Use the same event, witnesses and two independent review records as any
+    # other correction. The properties of both original mappings stay intact.
+    mapping_check(work, row)
+    before = work.nodes[row['prior']['uid']][1]
+    result = work.nodes[row['proposal']['canonical']['uid']][1]
+    archived = _mapping_labels(row)
+    expected = ('act:' + before['doc'].split('@')[0], 'EXPRESSION', before['uid'], {})
+    require(work.edges.count(expected) == 1, 'mapping expression link')
+    work.edges.remove(expected)
+    work.link(expected[0], 'HISTORICAL_EXPRESSION', before['uid'])
+    for uid, label in archived.items():
+        old, p = work.nodes[uid]
+        require(_ARCHIVE.get(old) == label, 'unexpected mapping record')
+        work.nodes[uid] = label, p
+        work.link(uid, 'MAPPING_EVENT', event)
+    _record(work, row, before, result, event, op, number, order)
+    # Change has no global sequence. Keep the operation prefix as a replay
+    # hint only: the reviewed predecessor digest must authenticate it below.
+    work.nodes[event][1]['prior_changes'] = enc(sorted(uid for uid, (kind, _) in work.nodes.items()
+                                                      if kind == 'Change'))
+
+
+def _mapping_suffix(G, event):
+    """Join both event sequences and admitted members at the operation boundary."""
+    import judgments
+    from provenance import GraphAccess, Replay
+    checkpoint = G.nodes[event['uid']][1].get('prior_changes')
+    require(type(checkpoint) is str, 'missing mapping operation prefix')
+    prefix = parse(checkpoint)
+    changes = {uid: p for uid, (kind, p) in G.nodes.items() if kind == 'Change'}
+    require(type(prefix) is list and all(type(k) is str and k in changes for k in prefix)
+            and prefix == sorted(set(prefix)) and 'change:' + event['operation_id'] not in prefix,
+            'ambiguous mapping operation prefix')
+    prefix = set(prefix)
+    removed = changes.keys() - prefix
+    parents = {}
+    members = {}
+    for uid, change in changes.items():
+        op, parent = change['operation_id'], change['predecessor']
+        require(uid == 'change:' + op and parent not in parents, 'ambiguous mapping operation')
+        parents[parent] = op
+        data = parse(change['details'])
+        for item in data.get('members', [data] if 'artifact' in data else []):
+            blob = item['artifact']
+            require(blob not in members, 'ambiguous mapping member')
+            members[blob] = parent, item.get('operation_id', op), item['request_sha256']
+    # Before seal the one pending operation has no Change yet. Its members
+    # and judgments still share the unmodified predecessor (batch.fold).
+    edits, cases = history(G), judgments.history(G)
+    pending = {e['uid'] for e in edits + cases if 'change:' + e['operation_id'] not in changes}
+    operations = {(e['operation_id'], e['request']['predecessor']) for e in edits + cases if e['uid'] in pending}
+    require(len(operations) <= 1, 'ambiguous mapping pending operation')
+    op, pending_parent = next(iter(operations), (None, None))
+    require(pending_parent not in parents, 'mapping event operation')
+    g.reviewed_rows(G, (op, pending_parent, {}) if operations else None)
+    for events in (edits, cases):
+        phases = [0 if 'change:' + e['operation_id'] in prefix else 2 if e['uid'] in pending else 1
+                  for e in events]
+        require(phases == sorted(phases), 'mapping event sequence')
+        removed.update(e['uid'] for e, phase in zip(events, phases) if phase)
+    replay = None
+    for label, desc in G.nodes.values():
+        if label != 'SourceArtifact' or desc.get('schema') != 'akn4eu/change@1':
+            continue
+        if replay is None:
+            replay = Replay(GraphAccess(G), [])
+        req = replay.source_data(desc)
+        op, parent = req['operation_id'], req['predecessor']
+        require(req['schema'] == desc['schema'] and op == d.digest(req, 'operation_id'), 'mapping member operation')
+        if parent in parents:
+            require(members.pop(desc['blob'], None) == (parent, op, digest(req)), 'mapping member binding')
+            if 'change:' + parents[parent] in prefix:
+                continue
+        else:
+            require(desc['blob'] not in members and 'release' not in G.nodes and
+                    pending_parent in (None, parent), 'mapping pending member')
+            pending_parent = parent
+        doc = req['document_key']
+        owned = {desc['uid'], 'expr:' + doc, 'act:' + doc.split('@')[0]}
+        removed.update(owned)
+        if parent == pending_parent:
+            pending.update(owned)
+    require(not members, 'unbound mapping member')
+    if pending and event['uid'] not in pending:
+        staged = _mapping_rewind(G, pending, [e for e in edits if e['uid'] in pending])
+        require(staged.fingerprint() == pending_parent, 'mapping pending predecessor')
+    return removed, [e for e in edits if e['uid'] in removed]
+
+
+def _mapping_prestate(G, event, later):
+    """Reconstruct the exact predecessor, independently of the claimed census."""
+    row = event['request']
+    p = row['proposal']
+    require(event['previous'] == G.nodes[p['alternate']['uid']][1] and
+            event['result'] == G.nodes[p['canonical']['uid']][1], 'mapping expression snapshots')
+    removed, edits = _mapping_suffix(G, event)
+    require(type(event['index']) is int and event['index'] >= 0 and
+            edits[event['index']:] == [event, *later], 'mapping revision sequence')
+    pre = _mapping_rewind(G, removed, edits)
+    require(pre.fingerprint() == row['predecessor'], 'mapping predecessor drift')
+    return pre
+
+
+def _mapping_rewind(G, removed, edits):
+    """Undo whole operations, including virtual occurrences and later retirements."""
+    removed = removed | {'release'}
+    removed |= {uid for uid, (kind, rec) in G.nodes.items() if kind in ('Occurrence', 'AnalysisRun')
+                and 'file:' + rec.get('artifact', '') in removed}
+    removed |= {s for s, k, t, _ in G.edges if k == 'ANALYSIS' and t in removed}
+    removed |= {t for s, k, t, _ in G.edges if k == 'MANIFESTATION' and s in removed}
+    removed |= {uid for uid, (_, rec) in G.nodes.items() if rec.get('origin') in removed}
+    pre = g.Graph()
+    pre.nodes = {uid: value for uid, value in G.nodes.items() if uid not in removed}
+    original = {v:k for k,v in _ARCHIVE.items()}
+    restored = set()
+    for change in reversed(edits):
+        old = change['previous']
+        if change['request']['action'] == MAPPING:
+            restored.add(old['uid'])
+            for uid, expected in _mapping_labels(change['request']).items():
+                label, record = G.nodes[uid]
+                require(label == expected, 'mapping historical label')
+                pre.nodes[uid] = original[label], record
+        elif old and old['uid'] not in removed:
+            uid = old['uid']
+            pre.nodes[uid] = G.nodes[uid][0], old
+            if change['request']['action'] not in UNIT:
+                origin = old['origin']
+                occurrence = G.nodes[origin][1].copy()
+                for key in ('retired_by', 'prior_status', 'superseded_by', 'retirement_reason'):
+                    occurrence.pop(key, None)
+                pre.nodes[origin] = 'Occurrence', dict(occurrence, status=old['status'])
+                if old['status'] == 'confirmed':
+                    pre.link(old['src'], 'CANONICAL_RELATION', old['dst'], revision=uid,
+                             kind=old['kind'], family=old['family'], effect=old['effect'])
+    for s, k, t, props in G.edges:
+        if s in removed or t in removed or props.get('revision') in removed:
+            continue
+        if k == 'HISTORICAL_EXPRESSION' and t in restored:
+            k = 'EXPRESSION'
+        pre.edges.append((s, k, t, props))
+    return pre
+
+
+def _mapping_assertions(G, row):
+    # Judicial projections are not editorial overlays. Replay those against
+    # their own complete ledger, never just a judgment-looking event ID.
+    import judgments
+    claims = {item['prior']['uid'] for item in row['proposal']['assertions']}
+    judicial = {uid for event in judgments.history(G) for uid in event['revisions']}
+    if claims & judicial:
+        judgments.audit_history(G)
+    return claims - judicial
+
+
+def _mapping_closure(G, events):
+    claimed, wanted = {}, []
+    for n, event in enumerate(events):
+        row = event['request']
+        if row['action'] != MAPPING:
+            continue
+        labels = _mapping_labels(row)
+        require(not claimed.keys() & labels.keys(), 'overlapping mapping ledger')
+        claimed.update(labels)
+        alternate = row['prior']['uid']
+        canonical = row['proposal']['canonical']['uid']
+        act = 'act:' + G.nodes[canonical][1]['doc'].split('@')[0]
+        wanted.append((act, 'HISTORICAL_EXPRESSION', alternate, {}))
+        wanted.extend((uid, 'MAPPING_EVENT', event['uid'], {}) for uid in labels)
+        require([e for e in G.edges if e[1] == 'EXPRESSION' and e[2] in (alternate,canonical)] ==
+                [(act, 'EXPRESSION', canonical, {})], 'mapping active expression inventory')
+        pre = _mapping_prestate(G, event, events[n+1:])
+        mapping_check(pre, row)
+        yield event, pre
+    actual = {uid:l for uid,(l,_) in G.nodes.items() if l in _ARCHIVE.values()}
+    edges = [e for e in G.edges if e[1] in ('HISTORICAL_EXPRESSION','MAPPING_EVENT')]
+    require(actual == claimed and Counter(map(enc, edges)) == Counter(map(enc, wanted)),
+            'unclaimed or disconnected historical mapping')
+
+
 def issue_key(row):
     return 'revision:' + digest([row['action'], row['prior'], row['proposal']])
 
@@ -205,6 +597,10 @@ def _validate(G, row, predecessor):
     d.date(row['as_of'])
     d.array(row['sources'], 'revision sources', True)
     _validate_reviews(row)
+    if row['action'] == MAPPING:
+        mapping_check(G, row)
+        _source(G, row, row['sources'][0], row['sources'][0]['prior']['uid'])
+        return G.nodes[row['prior']['uid']][1]
     if row['action'] == 'densify':
         require(row['prior'] is None, 'unexpected prior')
         return None
@@ -248,8 +644,10 @@ def _source(G, row, proof, ref, *, notice=False):
     else:
         require(code == base, 'official identity')
     url, h = proof['official_url'], proof['source_sha256']
-    if scoped or code in REVISION_XHTML:
-        item, expected, published = (_ERRATA_XHTML if scoped else REVISION_XHTML)[code]
+    # Source-only checks may supply just as_of. Full revision validation requires action.
+    mapping_source = row.get('action') == MAPPING and not notice
+    if scoped or mapping_source or code in REVISION_XHTML:
+        item, expected, published = (_ERRATA_XHTML if scoped or mapping_source else REVISION_XHTML)[code]
         require(url == d.CELLAR + item, 'CELLAR binding')
         require(h == expected, 'CELLAR digest')
         require(proof['published_on'] == published, 'CELLAR publication')
@@ -399,7 +797,9 @@ def history(graph_or_reader, uid=None):
         require(p['sequence'] == n and p['request_sha256'] == digest(event['request']) and
                 p['operation_id'] == event['operation_id'] and
                 p['uid'] == f"revision:{event['operation_id']}:{event['index']}", 'revision history drift')
-        if uid is None or uid == p['uid'] or any(x and uid == x['uid'] for x in (event['previous'], event['result'])):
+        if (uid is None or uid == p['uid'] or any(x and uid == x['uid'] for x in (event['previous'], event['result']))
+                or (event['request']['action'] == MAPPING and any(x['prior']['uid'] == uid for k in ('units','assertions')
+                    for x in event['request']['proposal'][k]))):
             result.append(dict(event, uid=p['uid']))
     return result
 
@@ -664,7 +1064,8 @@ def _audit_errata(G, events, links, replay):
             groups[e['operation_id']].append(e)
     for group in groups.values():
         _paired([e['request'] for e in group])
-        snapshots = {e['previous']['uid']: (G.nodes[e['previous']['uid']][0], e['previous']) for e in group}
+        snapshots = {e['previous']['uid']: ('LegalUnit' if e['request']['action'] in UNIT else 'RelationAssertion',
+                                                e['previous']) for e in group}
         require(len(snapshots) == len(group), 'duplicate erratum')
         start = replay.positions[group[0]['uid']]
         for ref, edits in replay.units.items():
@@ -731,6 +1132,13 @@ def _audit_errata(G, events, links, replay):
 def audit_history(G):
     """Additional ledger closure check, complementary to graph.audit's projection audit."""
     rows = history(G)
+    for event, pre in _mapping_closure(G, rows):
+        row = event['request']
+        require(_validate(pre, row, row['predecessor']) == event['previous'], 'mapping ledger prestate')
+        proof = row['sources'][0]['prior']
+        mid = 'manifest:' + event['uid'] + ':0'
+        require(sorted((k,t) for s,k,t,_ in G.edges if s == mid) ==
+                [('ORIGIN', proof['origin']), ('REFERS_TO', proof['uid'])], 'mapping witness links')
     ids = {e['uid'] for e in rows}
     for uid in _ERRATA.keys() & G.nodes.keys():
         unit = G.nodes[uid][1]
@@ -755,7 +1163,7 @@ def audit_history(G):
         previous, result = event['previous'], event['result']
         require(links[key, 'PROJECTS'] == ([result['uid']] if result else []) and
                 links[key, 'DERIVED_FROM'] == ([previous['uid']] if previous else []), 'revision targets')
-        if previous:
+        if previous and row['action'] != MAPPING:
             uid = previous['uid']
             require(uid not in retired and digest(previous) == row['prior']['row_sha256'] and
                     row['prior']['uid'] == uid and last.get(uid, previous) == previous, 'revision fork')
@@ -776,7 +1184,7 @@ def audit_history(G):
                 require(current == expected, 'retirement drift')
                 retired.add(uid)
                 assertions.add(uid)
-        if result:
+        if result and row['action'] != MAPPING:
             uid = result['uid']
             require(uid not in retired and (row['action'] in UNIT or uid not in last), 'revision cycle')
             last[uid] = result
@@ -799,6 +1207,9 @@ def audit_history(G):
                     p['origin'] == proof['prior']['origin'], 'revision source drift')
     for uid in last.keys() - retired:
         require(G.nodes[uid][1] == last[uid], 'current revision drift')
+    for event in rows:
+        if event['request']['action'] == MAPPING:
+            assertions.update(_mapping_assertions(G, event['request']))
     for uid in sorted(assertions):
         p = replay.node('RelationAssertion', uid)
         occurrence = replay.node('Occurrence', p['origin'])
@@ -857,16 +1268,19 @@ def _apply(G, rows, op):
         if p:
             require(p['uid'] not in seen, 'multiple edits to a prior')
             seen.add(p['uid'])
-            if row['action'] not in UNIT:
+            if row['action'] not in UNIT and row['action'] != MAPPING:
                 retiring.add(p['uid'])
         events.append((row, p, f'revision:{op}:{i}'))
     _paired(rows)
+    _mapping_conflicts(rows)
     # Copy on write. Even the last rejected row leaves the caller's graph untouched.
     work = g.Graph()
     work.nodes, work.edges = G.nodes.copy(), G.edges.copy()
     incidence = _incidence(G)
     for i, (row, p, event) in enumerate(events):
-        if row['action'] in UNIT:
+        if row['action'] == MAPPING:
+            _project_mapping(work, row, event, op, i, len(old) + i)
+        elif row['action'] in UNIT:
             ref = p['uid']
             affected = incidence[ref]
             require(row['proposal']['incident'] == [prior(G, x) for x in sorted(affected)], 'incident inventory')
@@ -882,7 +1296,7 @@ def _apply(G, rows, op):
     index = _index(G, retiring)
     additions = []
     for i, (row, p, event) in enumerate(events):
-        if row['action'] in UNIT:
+        if row['action'] in UNIT or row['action'] == MAPPING:
             continue
         require(row['action'] in ('replace', 'withdraw', 'densify'), 'unsupported revision action')
         result = None

@@ -97,6 +97,8 @@ def checked_notes(root, req):
 
 
 def batch_fields(req):
+    # Also used in an isolated Actions process without the checkout on sys.path.
+    runpy.run_path(str(Path(__file__).resolve().with_name('delta.py')))['bind_pdf_order'](req)
     docs = []
     for change in req['changes']:
         need(isinstance(change, dict) and change.get('schema') == 'akn4eu/change@1'
