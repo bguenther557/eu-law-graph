@@ -55,10 +55,40 @@ def policy(G,manifest):
             or any(contract['inverse'].get(k)!=v for k,v in old['inverse'].items()) or old['symmetric']!=contract['symmetric']):change='breaking'
     return info['version'],change,contract
 
-def measure(before,after,old,ontology):
+def consolidated(G, rows):
+    """Only a reviewed, exact mapping migration may reduce active unit counts."""
+    removed = set()
+    for row in rows:
+        if row['action'] != 'canonicalize_mapping':
+            continue
+        archived, registered = set(), set()
+        for binding in row['proposal']['units']:
+            uid = binding['prior']['uid']
+            label, unit = G.nodes[uid]
+            history = binding['decision'] != 'retain'
+            g.require(label == ('HistoricalUnit' if history else 'LegalUnit') and not unit['ecli'],
+                      'mapping unit inventory drift')
+            if unit['type'] in SUBSTANTIVE and unit['text'].strip() and not unit.get('retired'):
+                (archived if history else registered).add((unit['doc'].removesuffix('~alternative'),unit['local']))
+        removed.update(archived - registered)
+    return removed
+
+
+def verify_consolidation(G, rows, delta):
+    removed = consolidated(G, rows)
+    expected = ({'nodes_consolidated': len(removed), 'consolidated_sha256': g.digest(sorted(removed))}
+                if removed else {})
+    g.require({k:delta[k] for k in ('nodes_consolidated','consolidated_sha256') if k in delta} == expected
+              and delta['nodes_before'] + delta['nodes_added'] - len(removed) == delta['nodes_after'],
+              'mapping delta drift')
+
+
+def measure(before,after,old,ontology,*,consolidated=frozenset()):
     nodes,edges=before; nn,ne=after
     added_nodes=len(nn-nodes);added=len(ne-edges);removed=len(edges-ne)
-    g.require(not (nodes-nn),'substantive unit removal needs a reviewed migration')
-    return dict(predecessor_version=old,ontology_change=ontology,nodes_before=len(nodes),nodes_after=len(nn),nodes_added=added_nodes,
+    g.require(nodes-nn == consolidated,'substantive unit removal needs a reviewed migration')
+    migration = (dict(nodes_consolidated=len(consolidated),consolidated_sha256=g.digest(sorted(consolidated)))
+                 if consolidated else {})
+    return dict(**migration,predecessor_version=old,ontology_change=ontology,nodes_before=len(nodes),nodes_after=len(nn),nodes_added=added_nodes,
                 confirmed_before=len(edges),confirmed_after=len(ne),confirmed_added=added,confirmed_removed=removed,
                 version=next_version(old,len(nodes),len(edges),added_nodes,added,removed,ontology))
