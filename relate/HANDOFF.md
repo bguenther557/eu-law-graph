@@ -12,6 +12,26 @@ The authoritative text is the official manifestation, **not** this analysis. Bef
 
 All objects below have **exact keys**. Supply UTF-8 JSON, reject duplicate keys and nonfinite numbers **at parse time**, then pass ordinary parsed objects. No floats. All hashes are lowercase, unprefixed 64-digit SHA-256. `H(x)` denotes the digest of `json.dumps(x, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')`; raw source hashes cover actual bytes and text/quote hashes cover exact UTF-8 strings without JSON quoting or normalization. All evidence ranges are integer Unicode code-point offsets, zero-based, end-exclusive in the named unit's `text`. Dates use `YYYY-MM-DD`. Use substantive public prose, not blanks or placeholders. IDs are local to the instrument or the cross delta, **not global**. Edge/audit IDs match `[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}`.
 
+## Narrow first-admission exception: NIS 2, English Article 19(1)
+
+Before mapping, call `delta.prepare_nis_first_reading(source, oj_bytes, notice_bytes, verified_on)`
+on the unmapped extraction (`document_key`, `official_url`, `source_sha256`, `metadata`, `nodes`,
+`headings`, `structural_edges`). Supply the verified English CELLAR XHTML bytes for the
+[original](https://publications.europa.eu/resource/cellar/9b84d482-85bd-11ed-9887-01aa75ed71a1.0006.03/DOC_1)
+and [32022L2555R(04)](https://publications.europa.eu/resource/cellar/8df003b8-a087-11ee-b164-01aa75ed71a1.0002.03/DOC_1).
+Use the actual verification date. Both editions require separate source and rights checks.
+Bind the two returned source-attribution records in order, instead of the usual single record.
+The original remains the member source. The notice record identifies the English instruction,
+original paragraph, corrected text digest and single replacement at `[32,34)`. Its `official-r04`
+ID denotes the joint reading, not a quotation of the whole paragraph from the notice.
+Use that ID on local anchors overlapping the replacement and `official` for untouched spans.
+Build all quotes, hashes, mirrors, reviews and cross-act evidence on the resulting text.
+
+This exception is mandatory only for `celex:32022L2555@oj:eng`. It creates no extra act,
+expression, unit, pair, issue or revision. Never send the notice as another member. Do not
+apply this transform to a registered unit or reuse a signed mapping of the original text.
+All ordinary validation, quota, attribution, source verification and review requirements remain.
+
 ## Request
 
 - `schema: "akn4eu/change@1"`, `predecessor`, `operation_id` = `H(request without operation_id)`, `document_key`, `source_sha256`, `official_url`, `publication`, `instrument`, `cross`, `qa`.
