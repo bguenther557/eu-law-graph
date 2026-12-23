@@ -60,6 +60,9 @@ def validate(r,m):
     if lane=='special':g.require(len(changes)==5 and not any(c['instrument']['case_law'] for c in changes) and not any(x['action']=='judgment' for x in revs) and r['parent_manifest_sha256']==v.BASE_MANIFEST,'one initial set of five')
     elif lane=='weekly':g.require(admissions(changes,revs)<=5,'weekly intake exceeded')
     else:g.require(changes and not revs,'nightly scope')
+    delta.bind_pdf_order(r)
+    for member in changes:
+        delta.first_admission_sources(member)
     g.require(all(x['as_of']<=r['date'] for x in revs),'revision postdates batch')
     g.require(g.digest([x['source_sha256'] for x in changes])==r['source_sha256'],'source set')
     keys=[x['document_key'] for x in changes];subjects=keys+list(revision_scopes(revs).values())
@@ -128,7 +131,7 @@ def fold(G,r,m):
     if inherited is not None:
         final=public_view.inherited_text(G)
         g.require(all(final.get(uid)==row for uid,row in inherited.items()),'inherited source or commentary drift')
-    after=v.inventory(G);delta_stats=v.measure(before,after,version,level)
+    after=v.inventory(G);delta_stats=v.measure(before,after,version,level,consolidated=v.consolidated(G,r['revisions']))
     g.require(r['version']==delta_stats['version'],'incorrect release version: expected '+delta_stats['version'])
     g.require(not any(l=='LegalUnit' and p['type']=='judicial_decision' and not p['ecli'] for l,p in G.nodes.values()),'judicial identity')
     details={k:r[k] for k in ('document_key','source_sha256','parent_manifest_sha256','version','date','run_id','issues','notes','qa','lane')}
