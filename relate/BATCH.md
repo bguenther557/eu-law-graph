@@ -6,6 +6,8 @@ Only the `main` commit's `current.json` selects an active database. Each accepte
 
 The last unnumbered edition (manifest SHA-256 `1fe5acb7addc2ea5210953ab1232c4d0f77bf770b77204b3e2217ee84376b4b6`) counts as 1.0.0 only for calculation. It has not been retagged. `versioning.inventory` compares unique substantive text-bearing addresses, with one judicial unit per ECLI, and the set of current confirmed assertion identities. Count legal provisions, points, recitals, text-bearing preamble citations and operative material; do not count wrappers, headings, structural links, mirror copies, provenance, reviews, hints, unresolved targets or retired assertions. A new review of the same identity does not increase density. Removals do not cancel out new links. A corrigendum to the same address is not a new act.
 
+A `canonicalize_mapping` correction consumes no intake slot. Its distinct substantive addresses removed from the current inventory are reported as `nodes_consolidated`, with `consolidated_sha256` binding the exact sorted address set. Shared addresses already counted once do not count as removals. Check `nodes_before + nodes_added - nodes_consolidated == nodes_after` (absent consolidation means zero). No other unit removal is permitted. Mapping history is not a new class of law or a new legal assertion.
+
 Use the **highest** applicable tier against the active predecessor, once per batch:
 
 - **Major:** a breaking ontology change, a new class of legislation, or more new substantive nodes than the predecessor contained. Reset minor and patch to zero.
