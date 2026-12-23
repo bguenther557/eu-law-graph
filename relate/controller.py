@@ -17,6 +17,7 @@ def recover_order(G, op, actual, ledgers):
     g.require(g.digest(request) == data['request_sha256'] and delta.digest(request, 'operation_id') == op
               and batch.documents(request) == data['documents']
               and batch.revision_scopes(ledgers[op]) == data['revision_scopes'], 'batch order readback drift')
+    delta.bind_pdf_order(request)
     public_view.check_translation_annotations(G, request['notes'], data)
     return request
 
@@ -101,6 +102,7 @@ def main(cmd,folder,*args):
                     src=G.nodes['o:'+record['artifact']+':'+group+str(j)][1];a=G.nodes[src['revision']][1]
                     g.require(a['status']=='confirmed' and a['content_sha256']==g.digest(edge),'member edge drift')
         nodes,edges=v.inventory(G);g.require((len(nodes),len(edges))==(detail['delta']['nodes_after'],detail['delta']['confirmed_after']),'delta readback')
+        v.verify_consolidation(G,ledgers.get(m['operation_id'],[]),detail['delta'])
         g.current_view(G,desc,data)
         return dict(result,artifacts=len(data),document_key=m['document_key'],documents=m['documents'],expression_and_pairs_verified=True,request_sha256=m['request_sha256'],delta=detail['delta'],issues=detail['issues'],notes_sha256=g.sha(detail['notes']))
     prev=None
