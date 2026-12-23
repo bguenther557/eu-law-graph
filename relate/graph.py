@@ -93,8 +93,8 @@ def decompose(g,m,d,decisions,i):
         for pos,child,q in children:visit(child,q,uid,pos)
     visit(d,'',aid,0)
 
-LABELS='SourceArtifact Occurrence LegalAct LegalExpression LegalUnit JudicialDecision SourceManifestation RelationAssertion EvidenceAnchor Rationale ReviewDecision AnalysisRun Change Release PairReview Comparison Attribution'.split()
-TYPES='HAS_FIELD SOURCE TARGET CANONICAL_RELATION PART_OF EXPRESSION UNIT ORIGIN ANCHOR REASON REVIEW MANIFESTATION PARTNER DECISION ATTRIBUTION PROJECTS REFERS_TO DERIVED_FROM ANALYSIS ANCHORS_IN'.split()
+LABELS='SourceArtifact Occurrence LegalAct LegalExpression LegalUnit HistoricalExpression HistoricalUnit HistoricalAssertion JudicialDecision SourceManifestation RelationAssertion EvidenceAnchor Rationale ReviewDecision AnalysisRun Change Release PairReview Comparison Attribution'.split()
+TYPES='HAS_FIELD SOURCE TARGET CANONICAL_RELATION PART_OF EXPRESSION HISTORICAL_EXPRESSION MAPPING_EVENT UNIT ORIGIN ANCHOR REASON REVIEW MANIFESTATION PARTNER DECISION ATTRIBUTION PROJECTS REFERS_TO DERIVED_FROM ANALYSIS ANCHORS_IN'.split()
 
 def store(g,path):
     require(version('relate-db') == ENGINE and not path.exists()
@@ -277,6 +277,27 @@ def qualification(e,s,t,units):
     if found!={'src','dst'}:return 'two anchored passages not verified'
     return ''
 
+def _nis_first_reading(G, req, desc):
+    """Project both member-owned witnesses onto one unit before creating any anchors."""
+    import delta
+    require(req['schema'] == 'akn4eu/change@1' and delta.first_admission_sources(req), 'NIS2: admission')
+    ref = delta.NIS_UNIT
+    records = req['instrument']['metadata']['source_attributions']['records']
+    unit = G.nodes[ref][1]
+    require(unit['origin'].startswith('o:' + desc['blob'] + ':/instrument/nodes/'), 'NIS2: unit origin')
+    for i, record in enumerate(records):
+        src = occ(desc, '/instrument/metadata/source_attributions/records/' + str(i))
+        mid = G.put('SourceManifestation', 'meta:' + src, origin=src, sha256=record['source_sha256'],
+                    url=record['official_url'], details=enc(record))
+        G.link(mid, 'ORIGIN', src)
+        G.link('expr:' + delta.NIS_KEY, 'MANIFESTATION', mid)
+        G.link(ref, 'MANIFESTATION', mid)
+    # The notice occurrence IS the derivation witness, never a fake prior revision.
+    notice = occ(desc, '/instrument/metadata/source_attributions/records/1')
+    unit.update(delta.nis_reading(records, dict(unit, canonical_ref=ref)), text_revision=notice)
+    G.link(ref, 'DERIVED_FROM', notice)
+
+
 def materialize(d,m,units,aliases,hierarchy,comparison,decisions,*,previous=None):
     require(len(d)==len(m)>0,'incomplete inputs');g=Graph() if previous is None else previous;decisions={k:dict(v) for k,v in decisions.items()}
     offset=sum(l=='SourceArtifact' for l,p in g.nodes.values())
@@ -310,7 +331,12 @@ def materialize(d,m,units,aliases,hierarchy,comparison,decisions,*,previous=None
         if typ=='judicial_decision' and 'decision' in obj:obj=obj['decision']
         if ecli or typ in ('case_law','judicial_decision'):
             case=g.put('JudicialDecision','judgment:'+ref,origin=origin,ecli=ecli,celex=celex,court=text(obj.get('court')),holding=text(obj.get('holding')),details=enc({k:v for k,v in obj.items() if k not in ('outbound_relations','inbound_relations')}));g.link(case,'UNIT',ref)
-    if previous is not None:units={k:p for k,(l,p) in g.nodes.items() if l=='LegalUnit'}
+    if previous is not None:
+        import delta
+        for req,desc in zip(d,m,strict=True):
+            if req.get('document_key') == delta.NIS_KEY:
+                _nis_first_reading(g,req,desc)
+        units={k:p for k,(l,p) in g.nodes.items() if l=='LegalUnit'}
     tree=set()
     for h in hierarchy:
         s,t=h['src'],h['dst'];require(s!=t and (s,t) not in tree and units[s]['doc']==units[t]['doc'],'bad hierarchy '+str((s,t)));tree.add((s,t));origin=occ(m[h['i']],h['ptr']);require(origin in g.nodes,'unknown hierarchy provenance');g.link(s,'PART_OF',t,origin=origin)
@@ -409,8 +435,11 @@ def audit(g):
         done.add(k)
     for k in tree:acyclic(k,set())
     for uid,(label,p) in g.nodes.items():
-        if label=='LegalUnit':require(p['text_sha256']==sha(p['text']) and index[uid,'ORIGIN']==[p['origin']],'unit drift')
-        if label!='RelationAssertion':continue
+        if label in ('LegalUnit','HistoricalUnit'):require(p['text_sha256']==sha(p['text']) and index[uid,'ORIGIN']==[p['origin']],'unit drift')
+        if label not in ('RelationAssertion','HistoricalAssertion'):continue
+        if label=='HistoricalAssertion':require(p['status']=='hint','only historical hints')
+        for ref in (p['src'],p['dst']):
+            if ref:require((g.nodes[ref][0]=='HistoricalUnit')==(label=='HistoricalAssertion'),'mixed mapping endpoints')
         require(index[uid,'ORIGIN']==[p['origin']] and p['status']==g.nodes[p['origin']][1]['status'],'origin drift')
         for key,kind in [('src','SOURCE'),('dst','TARGET')]:
             require(index[uid,kind]==([p[key]] if p[key] else []),'endpoint drift')
@@ -428,9 +457,15 @@ def audit(g):
                     require(z['revision']==uid and z['quote']==quotation(a) and sha(z['quote'])==a['quote_sha256'].removeprefix('sha256:') and index[x,'ANCHORS_IN']==[actual] and z['quote'] in g.nodes[actual][1]['text'],'unbound evidence');sides.add(which)
             require(sides=={'src','dst'},'two anchors required');wanted[p['src'],p['dst'],uid,p['kind'],p['family'],p['effect']]+=1
     require(wanted==projected,'projection multiset mismatch')
-    if any(l=='AnalysisRun' and p.get('schema')=='akn4eu/revision@1' for l,p in g.nodes.values()):
+    if (any(l in ('HistoricalExpression','HistoricalUnit','HistoricalAssertion') or
+            (l=='AnalysisRun' and p.get('schema')=='akn4eu/revision@1') for l,p in g.nodes.values())
+            or any(k in ('MAPPING_EVENT','HISTORICAL_EXPRESSION') for _,k,_,_ in g.edges)):
         from revisions import audit_history
         audit_history(g)
+    if 'expr:celex:32022L2555@oj:eng' in g.nodes or 'celex:32022L2555@oj:eng/article-Art19-Para1' in g.nodes:
+        from provenance import Replay, GraphAccess
+        from revisions import history
+        Replay(GraphAccess(g), history(g)).first_reading()
     # Detect a changed or removed event schema as well as a readable ledger.
     if any(uid.startswith(('judgment-event:', 'ECLI:')) or p.get('schema')=='akn4eu/judgment@1'
            or (l=='Occurrence' and p.get('ptr','').startswith('/@judgment/'))
@@ -537,7 +572,7 @@ def export(path,target,original=None):
                 a=restore_wrapper(a,rawdesc[i]);x=restore_fields(x,parse(a.get('sealed','{}')),rawbase[i]);require(sha(raw(a,x))==a['source_sha256'],'recovery mismatch');(out/Path(a['source']).name).write_bytes(raw(a,x))
             name=Path(a['json']).name;require(not (out/name).exists(),'duplicate path');(out/name).write_text(payload(x),encoding='utf-8')
         (out/'dispositions.jsonl').write_text(''.join(enc({'origin':uid,**{k:p[k] for k in ('ptr','artifact','status','why','links','reasoning','revision') if k in p}})+'\n' for uid,(l,p) in sorted(g.nodes.items()) if l=='Occurrence' and p['status']!='preserved'),encoding='utf-8')
-        (out/'assertions.jsonl').write_text(''.join(enc(p)+'\n' for uid,(l,p) in sorted(g.nodes.items()) if l=='RelationAssertion'),encoding='utf-8')
+        (out/'assertions.jsonl').write_text(''.join(enc(dict(p,historical_mapping=True) if l=='HistoricalAssertion' else p)+'\n' for uid,(l,p) in sorted(g.nodes.items()) if l in ('RelationAssertion','HistoricalAssertion')),encoding='utf-8')
         # A judicial overlay is neither an act-pair review nor an original file.
         from judgments import history
         events=history(g)
