@@ -2,6 +2,14 @@
 
 For [numbered batches](BATCH.md), `changes_since` exposes the members and the measured change against the direct predecessor. Do not equate the count of stored records with the count of substantive units. For a corrected unit, inspect `text_basis`, `text_revision`, `text_as_of`, `text_source_celex`, `notice_date` where present and `oj_text` as well as `text`. An address ending in `@oj:eng` can have a derived corrected reading; it does not turn a later corrigendum into the original publication. With an open reader `r`, call `revisions.history(r, ref)` from the [revision module](REVISIONS.md) to trace a unit or assertion, including withdrawals. Check the original witnesses, re-evaluated evidence and the links to the predecessor. See [source profiles](PROFILES.md) for the status and wording of guidance and judgments.
 
+For `celex:32022L2555@oj:eng/article-Art19-Para1`, when present, `resolve_unit` returns
+the derived English reading ("by 17 January 2025"), the original paragraph in `oj_text`
+("on 17 January 2025") and both source records under `first_admission.sources`. The latter
+include the exact URLs, byte digests and the English instruction in 32022L2555R(04), OJ L,
+2023/90206, 22 December 2023. The first `text_revision` points to the notice occurrence:
+`revisions.history` lists **later** revisions only. `text_as_of` at admission denotes the
+notice date, not a general legal-status cutoff. This is not an official consolidation.
+
 Use `bguenther557/eu-law-graph` for both `current.json` and release downloads. The `repo` field on a pre-rename manifest records the name at publication. The reader accepts only the three pinned historical manifests under that identity and always downloads from the current repository. Use the exact `name` from the verified manifest. New releases contain `eu-law-graph.rl`; the three historical manifests identify `akn4eu.rl`. Upgrade the reader before switching releases. Never edit a manifest or try a fallback asset.
 
 Use Python 3.12+ with `relate-db==1.7.0`. No server, credentials, Relate CLI or build tools are required. A compact edition is a normal `.rl` file. Treat `tag`, `release_id`, `asset_id`, `size` and `sha256` as edition-specific even when the reviewed `operation_id` and `logical_sha256` do not change. The graph records mappings, not official legal determinations. Check the cited official sources before relying on them.
@@ -27,6 +35,14 @@ with TemporaryDirectory() as work:
 ```
 
 `download()` returns the actual `Path` in a fresh subdirectory, not a shared cache entry. It requests the manifest's numeric asset ID directly from the fixed public GitHub repository over HTTPS. Only one HTTP 302 to a GitHub release-asset path on `release-assets.githubusercontent.com` or `objects.githubusercontent.com` is allowed. No credentials, generic URLs, proxy settings or stale copies are used. Length and SHA-256 are checked on disk before rename. `Reader` rechecks the file before opening it read-only and compares graph release metadata with the manifest. Reuse an open reader for multiple queries; close it before deleting the temporary directory.
+
+## Historical mappings and alternate references
+
+Only an explicit, reviewed mapping correction changes visibility. `coverage` lists active expressions, units and assertions. Where present, `historical_mappings`, `historical_units` and `historical_assertions` count the archived mapping separately. Occurrences and support records continue to include the original evidence. Old releases show the original parallel inventory.
+
+For a single reviewed alias, `resolve_unit`, `neighbors` and `case_law` use the registered unit and report `requested_ref`, `mapping_event`, `mapping_decision`, `mapping_targets` and `mapping_reason`. The original assertion endpoints and evidence are never rewritten. If an address has no counterpart or covers multiple targets, `resolve_unit` reports `resolved: false` with the disposition and exact target list; neighborhood queries then reject rather than choosing an arbitrary provision. Query each target separately.
+
+Use `mapping_history OLD_UID` for the archived expression (`expr:` prefix), unit or assertion. The result includes the original properties, disposition, incident revision IDs for a unit, source and review bindings. `explain REVISION_UID` continues to provide full historical support, marking a hint from a superseded mapping with `historical_mapping: true`. Its original status is not a current projection. `revisions.history(r, uid)` includes the review event for both sides of the comparison. A stored alternate quotation is evidence of a mapping, not another authentic edition.
 
 ## Local CLI
 
