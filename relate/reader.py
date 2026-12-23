@@ -1,16 +1,20 @@
 """Read an immutable EU Law Graph release. Official sources remain authoritative."""
 
 import argparse
-from contextlib import closing
+from collections import Counter, defaultdict
+from contextlib import closing, contextmanager, ExitStack
 from datetime import date
 import hashlib
 import http.client
+from importlib import import_module
 from importlib.metadata import version
 import json
 from pathlib import Path
 import re
 import stat
+import sys
 import tempfile
+from threading import RLock
 from urllib.parse import urlsplit
 
 import relate
@@ -92,6 +96,13 @@ def _batch_manifest(m):
             and isinstance(d['document_key'], str) and d['document_key'].strip() and _hash(d['source_sha256'])
             for d in docs) and len({d['document_key'] for d in docs}) == len(docs)):
         raise ValueError('Invalid batch document inventory')
+    if docs:
+        if __package__:
+            from . import delta
+        else:
+            import delta
+        for doc in docs:
+            delta.bind_pdf_digest(doc['document_key'], doc['source_sha256'])
     hashes = json.dumps([d['source_sha256'] for d in docs], separators=(',', ':')).encode()
     if hashlib.sha256(hashes).hexdigest() != m['source_sha256']:
         raise ValueError('Batch source digest mismatch')
@@ -184,6 +195,31 @@ def _verify_file(path, m):
     return _fingerprint(before)
 
 
+_REPLAY_LOCK = RLock()
+
+
+@contextmanager
+def _replay_modules(*, explanation=False):
+    """The standalone helpers also use bare sibling imports during replay."""
+    if not __package__:
+        import provenance, revisions
+        yield provenance, revisions
+        return
+    # Keep package imports local to the same distribution. Never edit sys.path,
+    # replace a different module or leave aliases installed on an exception.
+    with _REPLAY_LOCK, ExitStack() as scope:
+        names = ('graph', 'delta', 'revisions') + (('public_view',) if explanation else ())
+        for name in names:
+            sibling = import_module('.' + name, __package__)
+            if name not in sys.modules:
+                sys.modules[name] = sibling
+                scope.callback(sys.modules.pop, name, None)
+            elif getattr(sys.modules[name], '__file__', None) != sibling.__file__:
+                raise ImportError('Conflicting Reader helper: ' + name)
+        from . import provenance, revisions
+        yield provenance, revisions
+
+
 class Reader:
     """One read-only snapshot per research session; use as a context manager."""
 
@@ -226,6 +262,8 @@ class Reader:
 
     def close(self):
         self._provenance = None
+        self._mapping_index = {}
+        self._archive_replay = None
         if self._db is not None:
             self._db.close()
             self._db = None
@@ -244,9 +282,200 @@ class Reader:
             raise ValueError(f'Ambiguous {label} identity')
         return rows[0]['p']
 
+    def _mapping_incidents(self, event, proposal):
+        """Audit the frozen archive once per event, never today's neighborhood."""
+        if __package__:
+            from . import graph as g
+        else:
+            import graph as g
+        key = event['uid'], event['request_sha256']
+        if not hasattr(self, '_mapping_index'):
+            self._mapping_index = {}
+        if key in self._mapping_index:
+            return self._mapping_index[key]
+
+        # mapping_check permits only archive_hint revisions to touch an alternate
+        # unit. Neither later registered revisions nor alias targets are members.
+        units = {x['prior']['uid']: x for x in proposal['units'] if x['decision'] != 'retain'}
+        hints = {x['prior']['uid']: x for x in proposal['assertions'] if x['decision'] == 'archive_hint'}
+        for group in ('units', 'assertions'):
+            ids = [x['prior']['uid'] for x in proposal[group]]
+            g.require(ids == sorted(set(ids)), 'Ambiguous mapping ledger')
+        expected = {proposal['alternate']['uid']: ('HistoricalExpression', proposal['alternate'])}
+        expected.update({u: ('HistoricalUnit', x['prior']) for u, x in units.items()})
+        expected.update({r: ('HistoricalAssertion', x['prior']) for r, x in hints.items()})
+        records = {}
+        for row in self._rows('MATCH (n:Item)-[r:MAPPING_EVENT]->(a:AnalysisRun {uid:$event}) '
+                              'RETURN labels(n) AS kinds, properties(n) AS p, properties(r) AS edge',
+                              event=event['uid']):
+            p = row['p']
+            uid = p['uid']
+            g.require(uid in expected and uid not in records and not row['edge'] and
+                      set(row['kinds']) == {'Item', expected[uid][0]} and
+                      g.digest(p) == expected[uid][1]['row_sha256'], 'Historical mapping member mismatch')
+            records[uid] = p
+        g.require(records.keys() == expected.keys(), 'Incomplete historical mapping census')
+
+        support = defaultdict(list)
+        for label in ('EvidenceAnchor', 'Rationale', 'ReviewDecision'):
+            for row in self._rows(f'MATCH (s:{label}) WHERE s.revision IN $ids RETURN properties(s) AS p',
+                                  ids=list(hints)):
+                p = row['p']
+                support[p['revision']].append([label, p])
+        links, anchors, external = [], {}, {}
+        for rev, entry in hints.items():
+            p = records[rev]
+            g.require(p['status'] == entry['status'] == 'hint' and
+                      all(p[k] == entry[k] and p[k] in units for k in ('src', 'dst')) and
+                      g.digest(sorted(support[rev], key=g.enc)) == entry['support_sha256'],
+                      'Historical mapping assertion or support mismatch')
+            links.extend(((rev, 'SOURCE', p['src']), (rev, 'TARGET', p['dst'])))
+            for label, anchor in support[rev]:
+                if label != 'EvidenceAnchor':
+                    continue
+                aid = anchor['uid']
+                anchors[aid] = rev
+                links.append((rev, 'ANCHOR', aid))
+                # Reconstruct only bindings into this archive, using the original
+                # unit text. An unbound quotation is not evidence of incidence.
+                detail = _json(anchor['details'])
+                ref = p.get(g.side(detail, p['src']))
+                if 'anchor_role' in detail and detail.get('canonical_ref'):
+                    ref = detail['canonical_ref']
+                if ref and ref not in units:
+                    # A registered unit may since have changed. Do not infer a
+                    # historical binding from its current text or follow aliases.
+                    external[aid] = ref
+                elif ref in units and anchor['quote'] and anchor['quote'] in records[ref]['text']:
+                    links.append((aid, 'ANCHORS_IN', ref))
+
+        rows = self._rows('MATCH (s:HistoricalAssertion)-[r:SOURCE|TARGET|ANCHOR]->(t) '
+                          'WHERE s.uid IN $ids RETURN s.uid AS src, type(r) AS kind, t.uid AS dst, '
+                          'properties(r) AS edge', ids=list(hints))
+        for row in self._rows('MATCH (s:EvidenceAnchor)-[r:ANCHORS_IN]->(t) WHERE s.uid IN $ids '
+                              'RETURN s.uid AS src, type(r) AS kind, t.uid AS dst, properties(r) AS edge',
+                              ids=list(anchors)):
+            if row['dst'] in units:
+                rows.append(row)
+            else:
+                g.require(not row['edge'] and row['src'] in external and
+                          external.pop(row['src']) == row['dst'], 'Historical mapping anchor mismatch')
+        actual = [(x['src'], x['kind'], x['dst']) for x in rows]
+        g.require(not any(x['edge'] for x in rows) and Counter(actual) == Counter(links),
+                  'Historical mapping link census mismatch')
+        incidence = defaultdict(set)
+        for src, kind, dst in actual:
+            if kind != 'ANCHOR':
+                incidence[dst].add(anchors[src] if kind == 'ANCHORS_IN' else src)
+        self._mapping_index[key] = {ref: tuple(sorted(incidence[ref])) for ref in units}
+        return self._mapping_index[key]
+
+    def mapping_history(self, uid):
+        """Original mapping row and explicit disposition by old expression, unit or assertion ID."""
+        rows = self._rows('MATCH (n:Item {uid:$uid})-[:MAPPING_EVENT]->(a:AnalysisRun) '
+                          'RETURN labels(n) AS kinds, properties(n) AS p, properties(a) AS a LIMIT 2', uid=uid)
+        if not rows:
+            raise KeyError(f'No archived mapping record for {uid!r}')
+        if len(rows) != 1:
+            raise ValueError('Ambiguous historical mapping')
+        original, event = rows[0]['p'], rows[0]['a']
+        kind = set(rows[0]['kinds']) - {'Item'}
+        data = _json(event['details'])
+        request = data['request']
+        proposal = request['proposal']
+        def digest(obj):
+            return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False,
+                                             separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+        if not (event['schema'] == 'akn4eu/revision@1' and event['operation_id'] == data['operation_id']
+                and event['uid'] == f"revision:{data['operation_id']}:{data['index']}"
+                and event['request_sha256'] == digest(request) and request['action'] == 'canonicalize_mapping'
+                and request['issue_key'] == 'revision:' + digest([request['action'], request['prior'], proposal])
+                and request['prior'] == proposal['alternate'] and request['prior']['row_sha256'] == digest(data['previous'])
+                and proposal['canonical']['row_sha256'] == digest(data['result'])
+                and data['previous']['doc'] == data['result']['doc'] + '~alternative'
+                and self._one('LegalExpression', proposal['canonical']['uid']) == data['result']):
+            raise ValueError('Invalid historical mapping event')
+        if kind == {'HistoricalExpression'} and original == data['previous']:
+            entry = dict(prior=request['prior'], decision='historical_mapping', reason=request['reason'])
+        else:
+            if kind == {'HistoricalUnit'}:
+                group, allowed = 'units', ('archive','split','alias')
+            elif kind == {'HistoricalAssertion'} and original['status'] == 'hint':
+                group, allowed = 'assertions', ('archive_hint',)
+            else:
+                raise ValueError('Unexpected historical mapping type')
+            hits = [x for x in proposal[group] if x['prior']['uid'] == uid]
+            if len(hits) != 1 or hits[0]['decision'] not in allowed or hits[0]['prior']['row_sha256'] != digest(original):
+                raise ValueError('Historical mapping row mismatch')
+            entry = hits[0]
+        if 'targets' in entry:
+            targets = entry['targets']
+            if not (len(set(targets)) == len(targets) and
+                    {'alias': len(targets) == 1, 'archive': not targets, 'split': len(targets) > 1}[entry['decision']]
+                    and all(self._one('LegalUnit', t)['doc'] == data['result']['doc'] for t in targets)):
+                raise ValueError('Invalid historical reference')
+        incident = []
+        if kind in ({'HistoricalUnit'}, {'HistoricalAssertion'}):
+            incident = list(self._mapping_incidents(event, proposal).get(uid, ()))
+        return dict(logical_sha256=self._logical, original=original, disposition=entry, incident=incident,
+                    mapping_event=event['uid'], issue_key=request['issue_key'], canonical=data['result']['doc'],
+                    request_sha256=event['request_sha256'], sources=request['sources'], reviews=request['reviews'])
+
+    @contextmanager
+    def _replay(self, *, explanation=False, archived=None):
+        with _replay_modules(explanation=explanation) as (provenance, revisions):
+            if archived is None:
+                if self._provenance is None:
+                    self._provenance = provenance.Replay(provenance.ReaderAccess(self), revisions.history(self))
+                yield self._provenance
+                return
+            key = archived['mapping_event'], archived['request_sha256']
+            cached = getattr(self, '_archive_replay', None)
+            if not cached or cached[0] != key:
+                # The source parser resolves explicit secondary anchors against
+                # LegalUnit labels as they were *before this mapping only*.
+                units = self._mapping_index[key]
+
+                class OriginalAccess(provenance.ReaderAccess):
+                    def get(self, uid):
+                        item = super().get(uid)
+                        if item and item[0] == 'HistoricalUnit' and uid in units:
+                            return 'LegalUnit', item[1]
+                        return item
+
+                self._archive_replay = key, provenance.Replay(OriginalAccess(self), revisions.history(self))
+            yield self._archive_replay[1]
+
+    def _active_unit(self, ref):
+        try:
+            return self._one('LegalUnit', ref), {}
+        except KeyError:
+            old = self.mapping_history(ref)
+        entry = old['disposition']
+        if 'targets' not in entry:
+            raise KeyError(f'No LegalUnit for {ref!r}')
+        info = dict(requested_ref=ref, mapping_event=old['mapping_event'], mapping_decision=entry['decision'],
+                    mapping_targets=entry['targets'], mapping_reason=entry['reason'])
+        if entry['decision'] != 'alias':
+            return None, info
+        return self._one('LegalUnit', entry['targets'][0]), info
+
     def resolve_unit(self, ref):
-        """Resolve one exact expression-qualified reference, including its text."""
-        return dict(self._one('LegalUnit', ref), logical_sha256=self._logical)
+        """Resolve an active unit or report an explicit split/archival disposition."""
+        unit, info = self._active_unit(ref)
+        if unit is None:
+            return dict(logical_sha256=self._logical, resolved=False, **info)
+        result = dict(unit, logical_sha256=self._logical, **info)
+        if unit['uid'] == 'celex:32022L2555@oj:eng/article-Art19-Para1':
+            with self._replay() as replay:
+                result['first_admission'] = replay.first_reading()
+        return result
+
+    def _active_ref(self, ref):
+        unit, info = self._active_unit(ref)
+        if unit is None:
+            raise ValueError('No single current unit; use resolve_unit or mapping_history for ' + ref)
+        return unit['uid'], info
 
     def _page(self, match, params, offset, limit):
         if type(offset) is not int or not 0 <= offset < 2**63 - 200:
@@ -280,15 +509,15 @@ class Reader:
         """Both directions, one status per call, ordered by assertion revision."""
         if status not in _STATUSES:
             raise ValueError('Unknown assertion status')
-        self._one('LegalUnit', ref)
-        return self._neighbors(ref, status, offset, limit, judicial=False)
+        ref, info = self._active_ref(ref)
+        return dict(self._neighbors(ref, status, offset, limit, judicial=False), **info)
 
     def case_law(self, ref, *, offset=0, limit=50):
         """Judicial source assertions. Page each status independently, never merge hits."""
-        self._one('LegalUnit', ref)
+        ref, info = self._active_ref(ref)
         pages = {status: self._neighbors(ref, status, offset, limit, judicial=True)
                  for status in _STATUSES}
-        return dict(logical_sha256=self._logical, ref=ref, by_status=pages)
+        return dict(logical_sha256=self._logical, ref=ref, by_status=pages, **info)
 
     def _neighbors(self, ref, status, offset, limit, judicial):
         match = 'MATCH (n:RelationAssertion)'
@@ -328,24 +557,28 @@ class Reader:
 
     def explain(self, uid):
         """Use a revision UID, not an unqualified legacy edge ID."""
-        assertion = self._one('RelationAssertion', uid)
+        archived = None
+        try:
+            assertion = self._one('RelationAssertion', uid)
+        except KeyError:
+            assertion = self._one('HistoricalAssertion', uid)
+            archived = self.mapping_history(uid)
         assertion['details'] = _json(assertion['details'])
         self._check_projections([assertion], include_unconfirmed=True)
         occurrence = self._one('Occurrence', assertion['origin'])
         occurrence['links'] = _json(occurrence['links'])
         result = dict(logical_sha256=self._logical, assertion=assertion, occurrence=occurrence)
+        if archived is not None:
+            result.update(historical_mapping=True, mapping_event=archived['mapping_event'],
+                          mapping_disposition=archived['disposition'])
         event = assertion.get('revision_event', '')
         judicial = event.startswith('judgment-event:') or occurrence.get('ptr', '').startswith('/@judgment/')
         if not judicial and (assertion['origin'].startswith('o:') or event.startswith('revision:')):
-            from provenance import Replay, ReaderAccess
-            from revisions import history
             try:
-                if self._provenance is None:
-                    self._provenance = Replay(ReaderAccess(self), history(self))
-                replay = self._provenance
-                source = replay.node('Occurrence', assertion['origin'])
-                row = replay.node('RelationAssertion', uid)
-                support = replay.overlay(row, source) if event else replay.original(row, source)
+                with self._replay(explanation=True, archived=archived) as replay:
+                    source = replay.node('Occurrence', assertion['origin'])
+                    row = replay.node('RelationAssertion', uid)
+                    support = replay.overlay(row, source) if event else replay.original(row, source)
                 result.update({k: [_details(p.copy()) for p in records] for k, records in support.items()})
             except (KeyError, TypeError, IndexError, AttributeError) as exc:
                 raise ValueError('Missing or inconsistent assertion provenance') from exc
@@ -402,6 +635,11 @@ class Reader:
                             ('anchors', 'EvidenceAnchor'), ('rationales', 'Rationale'),
                             ('reviews', 'ReviewDecision'), ('judicial_decisions', 'JudicialDecision')]:
             totals[name] = self._rows(f'MATCH (n:{label}) RETURN count(n) AS total')[0]['total']
+        archived = self._rows('MATCH (n:HistoricalExpression) RETURN count(n) AS total')[0]['total']
+        if archived:
+            totals.update(historical_mappings=archived,
+                          historical_units=self._rows('MATCH (n:HistoricalUnit) RETURN count(n) AS total')[0]['total'],
+                          historical_assertions=self._counts('HistoricalAssertion'))
         direct = self._rows('MATCH (:LegalUnit)-[p:CANONICAL_RELATION]->(:LegalUnit) '
                             'RETURN count(p) AS total')[0]['total']
         return dict(logical_sha256=self._logical, operation_id=self._operation,
@@ -490,7 +728,7 @@ def main():
     parser.add_argument('path', type=Path)
     commands = parser.add_subparsers(required=True, dest='operation')
     for method, argument in ((Reader.resolve_unit, 'ref'), (Reader.neighbors, 'ref'),
-                             (Reader.explain, 'uid'), (Reader.case_law, 'ref'),
+                             (Reader.explain, 'uid'), (Reader.mapping_history, 'uid'), (Reader.case_law, 'ref'),
                              (Reader.coverage, None), (Reader.changes_since, 'predecessor')):
         command = commands.add_parser(method.__name__, help=method.__doc__)
         command.set_defaults(method=method)
@@ -498,7 +736,7 @@ def main():
             command.add_argument(argument)
         if method is Reader.neighbors:
             command.add_argument('--status', choices=_STATUSES, default='confirmed')
-        if method not in (Reader.resolve_unit, Reader.explain):
+        if method not in (Reader.resolve_unit, Reader.explain, Reader.mapping_history):
             command.add_argument('--offset', type=int, default=0)
             command.add_argument('--limit', type=int, default=50)
     args = vars(parser.parse_args())
