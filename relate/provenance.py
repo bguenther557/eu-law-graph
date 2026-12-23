@@ -48,7 +48,7 @@ class GraphAccess:
                 self.support[label, p.get('revision')].append(uid)
         for s, kind, t, props in graph.edges:
             if kind in ('ANALYSIS', 'ANCHOR', 'ANCHORS_IN', 'DECISION', 'DERIVED_FROM',
-                        'MANIFESTATION', 'ORIGIN', 'REASON', 'REFERS_TO', 'REVIEW', 'SOURCE', 'TARGET'):
+                        'MANIFESTATION', 'MAPPING_EVENT', 'ORIGIN', 'REASON', 'REFERS_TO', 'REVIEW', 'SOURCE', 'TARGET'):
                 self.out[s, kind].append((t, props))
 
     def warm(self, ids):
@@ -140,6 +140,8 @@ class Replay:
         self.decisions = {}
         for event in events:
             snapshots = [x['uid'] for x in (event['previous'], event['result']) if x is not None]
+            if event['request']['action'] == 'canonicalize_mapping':
+                continue  # An expression event is not a revision of either original assertion.
             if event['request']['action'] in ('source_correction', 'corrigendum', 'locator_correction'):
                 self.units[snapshots[0]].append(event)
                 for item in event['request']['proposal']['incident']:
@@ -150,7 +152,10 @@ class Replay:
 
     def node(self, label, uid):
         row = self.a.get(uid)
-        require(row is not None and row[0] == label, 'missing or wrong provenance node: ' + label)
+        # Read original historical records for anchor/review replay only.
+        historic = {'LegalUnit': 'HistoricalUnit', 'RelationAssertion': 'HistoricalAssertion'}
+        require(row is not None and (row[0] == label or row[0] == historic.get(label)),
+                'missing or wrong provenance node: ' + label)
         return row[1]
 
     def links(self, uid, kind, expected, message):
@@ -370,6 +375,43 @@ class Replay:
                     p = e['result']
         return p
 
+    def first_reading(self):
+        """Replay the admitted unit and the two exact ledger rows, also after later revisions."""
+        import delta as d
+        ref = d.NIS_UNIT
+        unit = self.unit(ref)
+        origin = self.node('Occurrence', unit['origin'])
+        artifact = origin['artifact']
+        desc = self.node('SourceArtifact', 'file:' + artifact)
+        require(self.source_schema(desc) == _MEMBER and
+                re.fullmatch(r'/instrument/nodes/[0-9]+', origin['ptr']) and
+                self.occurrence(artifact, origin['ptr']) == origin and unit['doc'] == d.NIS_KEY and
+                unit['ref'] == ref and unit['celex'] == '32022L2555' and unit['local'] == 'article-Art19-Para1',
+                'NIS2: admission origin')
+        self.links(ref, 'ORIGIN', [origin['uid']], 'NIS2: origin link')
+        row = self.values(origin, ('canonical_ref', 'type', 'locator', 'text', 'text_sha256'))
+        path = '/instrument/metadata/source_attributions/records'
+        records = self.source_row(self.occurrence(artifact, path))
+        basis = d.nis_reading(records, row)
+        mids = []
+        for i, source in enumerate(records):
+            src = self.occurrence(artifact, path + '/' + str(i))['uid']
+            mid = 'meta:' + src
+            mids.append(mid)
+            require(self.node('SourceManifestation', mid) == dict(uid=mid, origin=src,
+                    url=source['official_url'], sha256=source['source_sha256'], details=enc(source)),
+                    'NIS2: witness drift')
+            self.links(mid, 'ORIGIN', [src], 'NIS2: witness provenance')
+        self.links(ref, 'MANIFESTATION', mids, 'NIS2: missing or duplicate unit witness')
+        self.links('expr:' + d.NIS_KEY, 'MANIFESTATION', mids, 'NIS2: expression witnesses')
+        notice = self.occurrence(artifact, path + '/1')['uid']
+        self.links(ref, 'DERIVED_FROM', [notice], 'NIS2: derivation link')
+        require(unit.get('text_revision') == notice and
+                all(unit.get(k) == v for k,v in basis.items()) and
+                all(unit.get(k) == row[k] for k in ('locator', 'text', 'text_sha256', 'type')),
+                'NIS2: derived unit drift')
+        return dict(sources=records, witness_ids=mids, notice_origin=notice)
+
     def bound_ref(self, ref, quote, a, member):
         if not ref or not quote:
             return []
@@ -505,7 +547,15 @@ class Replay:
                 ref = assertion[side] if side else ''
                 if 'anchor_role' in a and a.get('canonical_ref'):
                     other = a['canonical_ref']
-                    if (self.a.get(other) or ('',))[0] == 'LegalUnit':
+                    label = (self.a.get(other) or ('',))[0]
+                    if label == 'HistoricalUnit':
+                        binding = self.a.links(other, 'MAPPING_EVENT')
+                        require((self.a.get(uid) or ('',))[0] == 'HistoricalAssertion' and
+                                len(binding) == 1 and binding[0][1] == {} and
+                                binding == self.a.links(uid, 'MAPPING_EVENT'),
+                                'secondary anchor outside archived mapping')
+                        ref = other
+                    elif label == 'LegalUnit':
                         ref = other
                 target = self.bound_ref(ref, quote, a, member)
                 manifestation, derivation = [], []
@@ -563,6 +613,10 @@ def audit_sources(graph):
         member = replay.source_schema(desc) == _MEMBER
         if member:
             data = replay.source_data(desc)
+            import delta
+            if delta.first_admission_sources(data):
+                require(graph.nodes[delta.NIS_UNIT][1]['origin'].startswith('o:' + artifact + ':'),
+                        'NIS2: foreign admission source')
             subjects = set()
             for group in _MEMBER_VERDICTS:
                 for i, datum in enumerate(data['cross'][group]):
