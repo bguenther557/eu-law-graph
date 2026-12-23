@@ -26,8 +26,10 @@ def inherited_text(G):
         elif label == 'Occurrence':
             records[uid] = (label, row['artifact'], row['ptr'], row['shape'],
                             tuple(row['names']), tuple(row['cells']), row.get('reasoning'), row.get('why'))
-        elif label == 'RelationAssertion':
-            records[uid] = (label, *(row.get(k) for k in ('origin', 'src', 'dst', 'details',
+        elif label in ('RelationAssertion', 'HistoricalAssertion'):
+            # A mapping revision changes visibility only. Compare the same original
+            # assertion fields in both roles; the revision audit checks the role change.
+            records[uid] = ('RelationAssertion', *(row.get(k) for k in ('origin', 'src', 'dst', 'details',
                             'reasoning', 'assessment', 'gap', 'content_sha256', 'edition_content_sha256')))
     return records
 
