@@ -14,7 +14,8 @@ WIRE = runpy.run_path(str(Path(__file__).resolve().with_name('transport.py')))
 # One reviewed code-only child of the final stage. No renewed deadline or restaging.
 STAGED_HEAD = '723b5dd926ee1dc137853e415e17380a78c1773a'
 STAGED_PARENT = 'ae613f86672c9f4c2154f4cabd92c9c8cde631fb'
-MAINTENANCE_MESSAGE = 'fix: isolate transfer tests and verify the maintenance successor of a staged batch'
+MAINTENANCE_MESSAGE = ('fix: isolate transfer tests and verify the maintenance successor of a staged batch\n\n'
+                       'Preserve the staged request, release notes and active pointer.')
 MAINTENANCE_BATCH = dict(
     operation='042b098d9f2c583d0fb826f1c87a498319f73a129278ec6cb95acabd0199336f',
     expected='c9a5470bce6c5f3d8f511b6ee234a67c8355ff94684a44e73a72ebd5bacff496',
@@ -22,7 +23,7 @@ MAINTENANCE_BATCH = dict(
     pointer='ff5ddfe036ad01d5c199a39937295dacaa726e3b', expires='2026-12-26T09:00:00+00:00')
 # Drift check only: omit just this digest's bytes. Independent review must pin the
 # entire guard and actual successor commit before dispatch.
-GUARD_PIN = '093c8df0a51a099ff6d833c487547be47a286cbb9af8f9767d121cdcaeca62ac'
+GUARD_PIN = '3d4c8201c676b53d0ebbc7ec7b649871428111a61a0e178e876b7eee40683e74'
 REPAIRS = {
     'action_guard.py': ('c0bbf6fd04d20d973894ff2ce4b1ebadc741d978', GUARD_PIN),
     'test_delivery_bound.py': ('27e0884e8501cff8af8f5bbed5fc1d54caf12af7',
