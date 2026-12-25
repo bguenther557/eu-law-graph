@@ -23,13 +23,30 @@ MAINTENANCE_BATCH = dict(
     pointer='ff5ddfe036ad01d5c199a39937295dacaa726e3b', expires='2026-12-26T09:00:00+00:00')
 # Drift check only: omit just this digest's bytes. Independent review must pin the
 # entire guard and actual successor commit before dispatch.
-GUARD_PIN = '5f1614de987eef3e86c5b4991e9d6eedd883478171b8c5e4741ba85e4a835400'
+GUARD_PIN = '0c599f2e46c961e6d9503abf00e853de537682c505c22e6a6b25033daf720518'
 REPAIRS = {
     'action_guard.py': ('c0bbf6fd04d20d973894ff2ce4b1ebadc741d978', GUARD_PIN),
     'test_delivery_bound.py': ('27e0884e8501cff8af8f5bbed5fc1d54caf12af7',
                                'dc188fc59ad8a33841ac8f58d4d12d51c905befdd021a7cc1f3fb904e51e3245'),
     'test_transport.py': ('c7a36daa0bd116f9dc58822b856561d5001e19c2',
                           'e7f0e11648a4cdfd8521fb41e38d128681237995e60afee6948140c36e249598'),
+}
+
+# One historical result, not a general permission to transfer checks across heads.
+BUILD_HEAD = '9149a89681bf7033ea9380042c79a938a67d6191'
+BUILD_ROOT = '8c2c6c3e183eaeb4752031e1efa644128d7652b1'
+PROMOTION_MESSAGE = ('fix(relate): promote the original checked artifact from a maintenance successor\n\n'
+                     'Keep the original build and release identity while binding publication and activation to the reviewed successor.')
+PROMOTION = dict(
+    MAINTENANCE_BATCH, build_head=BUILD_HEAD, send_policy='outbound@1',
+    check_run='51817003149', check_ticket='3890829b3b00699a7ebd1cd494cda8de631e2e7a12294e00bf50eaa2318175ba',
+    artifact='17859824407', archive='256ad4a33fc7ab8e65c7165ff901e6cd1a9afbb25e8898fcada9f73319dae31f',
+    candidate='f67d3db8da2a7bebada9a1d4cf207f27f38768293f079967a063effed343216b')
+PROMOTION_REPAIRS = {
+    'action_guard.py': ('61f0ec4ab4a26042f369d3c3f70a245a90c59ca5', GUARD_PIN),
+    'publish.py': ('f8b0417dbcd19dfcb7601fb61bcd4aa2c57be308', '3a0e06bf92b2c1d469de781b0fd1a85ae39f94cc2fe30d789cd0b1708ae9a644'),
+    'transport.py': ('f6749cabd39a26c3a024c05f0145ca42aafe29f8', '6054d824e03ad97d87fb10fc1446a772e13961b2835b9c6a3df7796fb59d27ef'),
+    'test_actions_runtime.py': ('37978fd5918157f3cc077bc13c1dc0ac4639d1c5', '4b8583b35b217329eaeb99105ba2195e9281f9df96b9c3429f894e2aeaf424c0'),
 }
 
 FLOW = '.github/workflows/akn4eu-release.yml'
@@ -80,7 +97,14 @@ def require_ticket(env, root=Path('.'), now=None):
             and env.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' and env.get('GITHUB_RUN_ATTEMPT') == '1'
             and env.get('GITHUB_ACTOR') == env.get('GITHUB_TRIGGERING_ACTOR') == 'bguenther557'):
         raise ValueError('invalid dispatch, actor, attempt or checked head')
+    now = dt.datetime.now(dt.timezone.utc) if now is None else now
     WIRE['live'](fields['expires'], now)
+    if 'build_head' in fields:
+        promotion_fields(fields, env)
+        WIRE['promotion_live'](fields, now)
+        if (env.get('GITHUB_WORKFLOW_SHA') != fields['head'] or
+                env.get('GITHUB_WORKFLOW_REF') != WIRE['REPO'] + '/' + FLOW + '@refs/heads/main'):
+            raise ValueError('promotion workflow revision differs')
     pointer = root / 'current.json'
     if (pointer.is_symlink() or not pointer.is_file() or
             WIRE['blob'](pointer.read_bytes()) != fields['pointer']):
@@ -88,9 +112,24 @@ def require_ticket(env, root=Path('.'), now=None):
     return fields
 
 
-def verify_run(data, env, phase, run_id, ticket):
+def promotion_fields(fields, env):
+    if not (fields['phase'] in ('publish', 'activate') and
+            fields['head'] == env['GITHUB_SHA'] != BUILD_HEAD and WIRE['hexed'](fields['head'], 40) and
+            all(fields.get(key) == value for key, value in PROMOTION.items())):
+        raise ValueError('original check promotion fields differ')
+
+
+def verify_publisher_origin(data):
+    if not (type(data['id']) is int and type(data['run_attempt']) is int and
+            type(data['workflow_id']) is int and data['workflow_id'] == 461497004 and
+            data['repository']['id'] == data['head_repository']['id'] == 1312709195):
+        raise ValueError('publisher provider identity differs')
+
+
+def verify_run(data, env, phase, run_id, ticket, *, check_head=None):
     if not (str(data['id']) == run_id != env['GITHUB_RUN_ID']
-            and data['head_sha'] == env['GITHUB_SHA'] and data['head_branch'] == 'main'
+            and data['head_sha'] == (env['GITHUB_SHA'] if check_head is None else check_head)
+            and data['head_branch'] == 'main'
             and data['event'] == 'workflow_dispatch' and data['path'] == FLOW
             and data['actor']['login'] == data['triggering_actor']['login'] == 'bguenther557'
             and data['display_title'] == WIRE['title'](env['OP'], phase, ticket)
@@ -103,9 +142,15 @@ def verify_check(data, env, now, fields=None):
     run, ticket = (env['CHECK_RUN'], None) if fields is None else (fields['check_run'], fields['check_ticket'])
     if fields is not None and WIRE['bind'](WIRE['check_fields'](fields)) != ticket:
         raise ValueError('Check ticket differs')
-    verify_run(data, env, 'check', run, ticket)
+    promotion = fields is not None and 'build_head' in fields
+    if promotion:
+        promotion_fields(fields, env)
+        verify_publisher_origin(data)
+        if not (data['created_at'] == '2026-12-25T16:47:58Z' and data['updated_at'] == '2026-12-25T16:56:45Z'):
+            raise ValueError('original check timing differs')
+    verify_run(data, env, 'check', run, ticket, check_head=BUILD_HEAD if promotion else None)
     age = now - dt.datetime.fromisoformat(data['updated_at'].replace('Z', '+00:00'))
-    if not dt.timedelta(0) <= age <= dt.timedelta(hours=6):
+    if not dt.timedelta(0) <= age <= (WIRE['PROMOTION_AGE'] if promotion else dt.timedelta(hours=2)):
         raise ValueError('Check is not fresh')
 
 
@@ -149,7 +194,10 @@ def verify_artifact(env, fields, now, read):
     endpoint = '/actions/runs/' + fields['check_run']
     check = read(endpoint)
     verify_check(check, env, now, fields)
-    return artifact_row(read(endpoint + '/artifacts?per_page=100'), check, fields['artifact'], fields['archive'])
+    row = artifact_row(read(endpoint + '/artifacts?per_page=100'), check, fields['artifact'], fields['archive'])
+    if 'build_head' in fields and row['size_in_bytes'] != 35_002_783:
+        raise ValueError('original checked artifact size differs')
+    return row
 
 
 def git_read(*args):
@@ -173,17 +221,18 @@ def restore_entry(tree, key, new, old):
     return tree[:start] + old + tree[start+20:]
 
 
-def maintenance_root(head):
-    # Reverse only the three pinned edits in memory. Matching the original root
+def restored_root(head, repairs, *, after_transfer=False):
+    # Reverse only the pinned edits in memory. Matching the original root
     # covers every other name, object and mode, including sparse-excluded paths.
     def oid(tree):
         return hashlib.sha1(b'tree ' + str(len(tree)).encode() + b'\0' + tree).digest()
 
+    paths = ('--', '.', ':(top,exclude)incoming', ':(top,exclude)delivery') if after_transfer else ()
     if (git_read('rev-parse', 'HEAD') != head.encode() + b'\n' or
-            git_read('status', '--porcelain', '-z', '--untracked-files=all', '--ignored')):
+            git_read('status', '--porcelain', '-z', '--untracked-files=all', '--ignored', *paths)):
         raise ValueError('maintenance checkout differs')
     updated = original = git_read('cat-file', 'tree', head + ':relate')
-    for name, (old, pin) in REPAIRS.items():
+    for name, (old, pin) in repairs.items():
         data = (Path('relate') / name).read_bytes()
         checked = data.replace(pin.encode(), b'', 1) if name == 'action_guard.py' else data
         if WIRE['sha'](checked) != pin:
@@ -192,6 +241,21 @@ def maintenance_root(head):
                                  bytes.fromhex(WIRE['blob'](data)), bytes.fromhex(old))
     root = git_read('cat-file', 'tree', head + '^{tree}')
     return oid(restore_entry(root, b'40000 relate', oid(updated), oid(original))).hex()
+
+
+def maintenance_root(head):
+    return restored_root(head, REPAIRS)
+
+
+def verify_promotion(fields, *, after_transfer=False):
+    # A shallow/sparse checkout need not contain the H1 commit or hidden blobs.
+    header, message = git_read('cat-file', 'commit', fields['head']).split(b'\n\n', 1)
+    parents = [line for line in header.split(b'\n') if line.startswith(b'parent ')]
+    text = PROMOTION_MESSAGE.encode()
+    if parents != [b'parent ' + BUILD_HEAD.encode()] or message not in (text, text + b'\n'):
+        raise ValueError('promotion commit differs')
+    if restored_root(fields['head'], PROMOTION_REPAIRS, after_transfer=after_transfer) != BUILD_ROOT:
+        raise ValueError('original checked tree differs')
 
 
 def verify_maintenance(fields, expected):
@@ -217,6 +281,8 @@ def main():
     fields = require_ticket(env, now=now)
     if fields['phase'] != 'check' and not WIRE['send_fields'](fields):
         raise ValueError('Historical dispatch is read-only')
+    if 'build_head' in fields:
+        verify_promotion(fields)
     if fields['phase'] == 'publish':
         verify_artifact(env, fields, now, lambda path: api_read(env, path))
     if fields['phase'] != 'stage':
@@ -225,10 +291,11 @@ def main():
         expected = WIRE['stage_message'](request['version'],fields['operation'],'complete.json',fields['expires'])
         if review['request_sha256'] != fields['request']:
             raise ValueError('request does not match workflow ticket')
-        if fields['operation'] == MAINTENANCE_BATCH['operation'] and fields['head'] != STAGED_HEAD:
-            verify_maintenance(fields, expected)
-        elif expected != git_read('show', '-s', '--format=%B', fields['head']).decode().rstrip('\n'):
-            raise ValueError('request does not match workflow ticket')
+        if 'build_head' not in fields:
+            if fields['operation'] == MAINTENANCE_BATCH['operation'] and fields['head'] != STAGED_HEAD:
+                verify_maintenance(fields, expected)
+            elif expected != git_read('show', '-s', '--format=%B', fields['head']).decode().rstrip('\n'):
+                raise ValueError('request does not match workflow ticket')
     print('Transport ticket verified:', env['TICKET'])
     print('Runtime policy verified:', RUNTIME, 'review before', RECHECK_BY)
 
