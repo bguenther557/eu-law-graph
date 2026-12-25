@@ -1,6 +1,7 @@
 """Synthetic, closed Relate files only. Uses the same pinned CLI as test_build."""
 from pathlib import Path
 from contextlib import redirect_stdout, chdir
+import datetime as dt
 import io
 import os
 import zipfile
@@ -13,6 +14,7 @@ import release
 import publish
 import reader
 import test_batch_release as fixtures
+import transport
 
 
 class Delivery(unittest.TestCase):
@@ -146,8 +148,9 @@ class BuildBoundary(unittest.TestCase):
         self.enterContext(patch.object(reader, 'download', return_value=Path('fixture.rl')))
         self.enterContext(patch.object(reader, 'Reader'))
         self.enterContext(patch('batch.extend', return_value=self.graph))
-        self.enterContext(patch.dict(os.environ, OP=self.op, EXPECTED=self.fp,
-                                     GITHUB_SHA=fixtures.COMMIT))
+        # Keep the pinned CLI, not the runner's dispatch or credentials.
+        self.enterContext(patch.dict(os.environ, clear=True, AKN_RELATE_CLI=os.getenv('AKN_RELATE_CLI', ''),
+                                     OP=self.op, EXPECTED=self.fp, GITHUB_SHA=fixtures.COMMIT))
 
     def build(self):
         return release.build(self.root, self.out, self.op, self.fp, fixtures.COMMIT)
@@ -163,6 +166,20 @@ class BuildBoundary(unittest.TestCase):
                 self.assertFalse((self.out / 'candidate.json').exists())
 
     def test_same_checked_file_reaches_transfer(self):
+        # Both synthetic builds use a read-only check ticket for transfer.
+        fields = dict(phase='check', operation=self.op, expected=self.fp, head=fixtures.COMMIT,
+                      pointer=transport.blob((self.root / 'current.json').read_bytes()),
+                      request=g.digest(self.req),
+                      expires=(dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5)).isoformat())
+
+        def dispatch(**changes):
+            data = dict(fields, **changes)
+            return dict(DISPATCH=transport.enc(data).decode(), TICKET=transport.bind(data))
+
+        env = dict(PHASE='check', **dispatch(), GITHUB_ACTIONS='true', GITHUB_REPOSITORY=transport.REPO,
+                   GITHUB_REPOSITORY_ID='1312709195', GITHUB_RUN_ATTEMPT='1',
+                   GITHUB_ACTOR='bguenther557', GITHUB_TRIGGERING_ACTOR='bguenther557',
+                   GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_REF='refs/heads/main')
         receipts = []
         for phase in ('check', 'publish'):
             output = io.StringIO()
@@ -183,10 +200,20 @@ class BuildBoundary(unittest.TestCase):
                     out.write(f, f.name)
             pin = g.sha((self.out / 'candidate.json').read_bytes())
             self.out.rename(self.root / ('built-' + phase))
-            with patch.dict(os.environ, CANDIDATE_SHA256=pin), patch.object(publish, 'check_env'), \
-                    patch.object(publish, 'api', side_effect=AssertionError), redirect_stdout(output):
+            with patch.dict(os.environ, env, CANDIDATE_SHA256=pin), redirect_stdout(output), \
+                    patch.object(publish, 'api', side_effect=AssertionError) as api:
+                self.assertFalse({'RELEASE_TOKEN', 'CHECK_TOKEN', 'STAGE_TOKEN', 'GITHUB_TOKEN'} & os.environ.keys())
                 publish.receive(inbox, self.out, g.sha(archive.read_bytes()), pin)
+                for bad, error in ((dict(TICKET='0'*64), 'invalid dispatch'),
+                                   (dispatch(head='a'*40), 'invalid dispatch'),
+                                   (dispatch(request='0'*64), 'candidate differs from dispatch'),
+                                   (dict(RELEASE_TOKEN='x'), 'unexpected write credential')):
+                    with self.subTest(phase=phase, error=error), patch.dict(os.environ, bad), \
+                            self.assertRaisesRegex(ValueError, error):
+                        publish.main(verify_only=True)
+                self.assertNotIn('Transfer verified:', output.getvalue())
                 publish.main(verify_only=True)
+                api.assert_not_called()
             evidence = f"Transfer verified: {receipt['size']} {receipt['sha256']} {self.fp}"
             self.assertIn(evidence, output.getvalue())
             db = self.out / candidate['name']
