@@ -305,6 +305,8 @@ def publication_guard(commit):
          and os.environ.get('RELEASE_TOKEN'), 'publication requires a checked workflow')
     now = dt.datetime.now(dt.timezone.utc)
     if fields:
+        if 'build_head' in fields:
+            guard['verify_promotion'](fields, after_transfer=True)
         guard['verify_artifact'](os.environ, fields, now, api)
     else:
         guard['verify_check'](api('/actions/runs/' + run), os.environ, now)
@@ -378,12 +380,13 @@ def verify_batch_delivery(root, out, p, commit, op, expected):
 
 def main(verify_only=False):
     check_env(os.environ)
-    commit, op = os.environ['GITHUB_SHA'], os.environ['OP']
+    execution, op = os.environ['GITHUB_SHA'], os.environ['OP']
+    fields = policy()['require_ticket'](os.environ) if 'TICKET' in os.environ else None
+    built = WIRE['build_head'](fields) if fields is not None and 'build_head' in fields else execution
     out = Path('delivery')
     p = verify_delivery(out, os.environ.get('CANDIDATE_SHA256'))
-    review, body = verify_batch_delivery(Path('.'), out, p, commit, op, os.environ['EXPECTED'])
-    if 'TICKET' in os.environ:
-        fields = policy()['require_ticket'](os.environ)
+    review, body = verify_batch_delivery(Path('.'), out, p, built, op, os.environ['EXPECTED'])
+    if fields is not None:
         need(fields['request'] == p['request_sha256'] and
              (fields['phase'] == 'check' or fields['candidate'] == os.environ['CANDIDATE_SHA256']),
              'candidate differs from dispatch')
@@ -394,19 +397,19 @@ def main(verify_only=False):
     need('TICKET' in os.environ and WIRE['send_fields'](fields), 'historical publication is read-only')
     sends = []
     tag = p['tag']
-    target = dict(tag_name=tag, target_commitish=commit, name='EU Law Graph · ' + tag, body=body)
-    publication_guard(commit)
+    target = dict(tag_name=tag, target_commitish=built, name='EU Law Graph · ' + tag, body=body)
+    publication_guard(execution)
     rel = find_release(tag)
     existing = tag_commit(tag)
     if rel is None:
         need(existing is None, 'tag already exists without the reviewed release')
-        fresh_head(commit)
+        fresh_head(execution)
         rel = api('/releases', 'POST', dict(target, draft=True, prerelease=False,
                                              make_latest='false', generate_release_notes=False), sends=sends)
         need(rel['draft'] is True, 'expected a draft')
     rid, draft = rel['id'], rel['draft']
     release_identity(rel, rid, target, draft)
-    need(existing == (None if draft else commit), 'conflicting tag target')
+    need(existing == (None if draft else built), 'conflicting tag target')
     path = '/releases/' + str(rid)
     meta = p['assets'].copy()
     actual = release_identity(api(path), rid, target, draft)
@@ -430,7 +433,7 @@ def main(verify_only=False):
                                               for a in complete), 'upload not verified')
     if draft:
         need(tag_commit(tag) is None, 'tag created during upload')
-        publication_guard(commit)
+        publication_guard(execution)
         try:
             api(path, 'PATCH', dict(draft=False, prerelease=False, make_latest='false'), sends=sends)
         except (OSError, ValueError, HTTPException):
@@ -439,7 +442,7 @@ def main(verify_only=False):
     readback = api(path)
     live = release_identity(readback, rid, target, False)
     need(not remaining(meta, live) and {a['name']:a['id'] for a in live} ==
-         {a['name']:a['id'] for a in complete} and tag_commit(tag) == commit,
+         {a['name']:a['id'] for a in complete} and tag_commit(tag) == built,
          'publication or tag readback failed')
     WIRE['verify_sends'](fields, os.environ['TICKET'], sends)
     effected = effect_time(readback['published_at'])
@@ -476,9 +479,10 @@ class AssetRedirect(NoRedirect):
 def published_manifest(fields, req):
     rid = int(fields['release'])
     tag = 'v' + req['version']
-    target = dict(tag_name=tag, target_commitish=fields['head'], name='EU Law Graph · ' + tag, body=req['notes'])
+    built = WIRE['build_head'](fields)
+    target = dict(tag_name=tag, target_commitish=built, name='EU Law Graph · ' + tag, body=req['notes'])
     rows = release_identity(api('/releases/' + str(rid)), rid, target, False)
-    need(tag_commit(tag) == fields['head'], 'wrong published tag')
+    need(tag_commit(tag) == built, 'wrong published tag')
     item, = (r for r in rows if r['name'] == 'manifest.json')
     url = 'https://github.com/' + REPO + '/releases/download/' + tag + '/manifest.json'
     need(item['browser_download_url'] == url and type(item['size']) is int and 0 < item['size'] <= 1_000_000
@@ -491,7 +495,7 @@ def published_manifest(fields, req):
          'bound manifest differs')
     candidate = {k: v for k, v in p.items() if k not in ('release_id', 'asset_id', 'reviews')}
     need(sha((fmt(candidate) + '\n').encode()) == fields['candidate'], 'published bytes differ from check')
-    batch_candidate(Path('.'), candidate, fields['head'], fields['operation'], fields['expected'])
+    batch_candidate(Path('.'), candidate, built, fields['operation'], fields['expected'])
     need(not remaining(dict(p['assets'], **{'manifest.json': dict(size=len(raw), sha256=sha(raw))}), rows)
          and [r['id'] for r in rows if r['name'] == p['name']] == [p['asset_id']], 'released assets differ')
     return raw
@@ -558,8 +562,13 @@ def activate():
     fields = guard['require_ticket'](os.environ)
     need(fields['phase'] == 'activate' and fields['publish_ticket'] == WIRE['bind'](WIRE['publish_fields'](fields)),
          'publication does not match activation')
-    guard['verify_run'](api('/actions/runs/' + fields['publish_run']), os.environ, 'publish',
-                        fields['publish_run'], fields['publish_ticket'])
+    if 'build_head' in fields:
+        guard['verify_promotion'](fields)
+        guard['verify_artifact'](os.environ, fields, dt.datetime.now(dt.timezone.utc), api)
+    publication = api('/actions/runs/' + fields['publish_run'])
+    if 'build_head' in fields:
+        guard['verify_publisher_origin'](publication)
+    guard['verify_run'](publication, os.environ, 'publish', fields['publish_run'], fields['publish_ticket'])
     _, req, review, _ = reviewed(Path('.'), fields['operation'], fields['expected'])
     need(review['request_sha256'] == fields['request'], 'request does not match activation')
     raw = published_manifest(fields, dict(req, review=review))
