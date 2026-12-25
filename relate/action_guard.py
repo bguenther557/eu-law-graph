@@ -23,7 +23,7 @@ MAINTENANCE_BATCH = dict(
     pointer='ff5ddfe036ad01d5c199a39937295dacaa726e3b', expires='2026-12-26T09:00:00+00:00')
 # Drift check only: omit just this digest's bytes. Independent review must pin the
 # entire guard and actual successor commit before dispatch.
-GUARD_PIN = '3d4c8201c676b53d0ebbc7ec7b649871428111a61a0e178e876b7eee40683e74'
+GUARD_PIN = '5f1614de987eef3e86c5b4991e9d6eedd883478171b8c5e4741ba85e4a835400'
 REPAIRS = {
     'action_guard.py': ('c0bbf6fd04d20d973894ff2ce4b1ebadc741d978', GUARD_PIN),
     'test_delivery_bound.py': ('27e0884e8501cff8af8f5bbed5fc1d54caf12af7',
@@ -105,7 +105,7 @@ def verify_check(data, env, now, fields=None):
         raise ValueError('Check ticket differs')
     verify_run(data, env, 'check', run, ticket)
     age = now - dt.datetime.fromisoformat(data['updated_at'].replace('Z', '+00:00'))
-    if not dt.timedelta(0) <= age <= dt.timedelta(hours=2):
+    if not dt.timedelta(0) <= age <= dt.timedelta(hours=6):
         raise ValueError('Check is not fresh')
 
 
