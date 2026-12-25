@@ -16,6 +16,48 @@ import transport
 
 
 class Transport(unittest.TestCase):
+    def test_only_the_direct_maintenance_successor_preserves_the_original_stage(self):
+        g = action_guard
+        fields = dict(g.MAINTENANCE_BATCH, head='a'*40, phase='check')
+        expected = transport.stage_message('1.1.0', fields['operation'], 'complete.json', fields['expires'])
+        stage = dict(sha=g.STAGED_HEAD, message=expected, tree=dict(sha='b'*40),
+                     parents=[dict(sha=g.STAGED_PARENT)])
+        header = b'tree ' + b'c'*40 + b'\nparent ' + g.STAGED_HEAD.encode()
+        commit = header + b'\n\n' + g.MAINTENANCE_MESSAGE.encode() + b'\n'
+
+        def verify(raw=commit, parent=stage, **changes):
+            with patch.object(g, 'git_read', return_value=raw), \
+                    patch.object(g, 'maintenance_root', return_value='b'*40), \
+                    patch.object(g, 'api_read', return_value=parent) as read:
+                g.verify_maintenance(dict(fields, **changes), expected)
+                read.assert_called_once_with({}, '/git/commits/' + g.STAGED_HEAD)
+
+        verify()
+        for raw in (commit + b'\n', commit + b'body', header + b'\n\n' + expected.encode(),
+                    commit.replace(b'parent ', b'parent ' + b'd'*40 + b'\nparent '),
+                    commit.replace(g.STAGED_HEAD.encode(), b'd'*40)):
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, 'maintenance commit'):
+                verify(raw)
+        for key in g.MAINTENANCE_BATCH:
+            wrong = '2026-12-26T09:00:01+00:00' if key == 'expires' else '0'*len(fields[key])
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'maintenance batch'):
+                verify(**{key:wrong})
+        for change in (dict(sha='d'*40), dict(parents=[]), dict(message=expected+' '),
+                       dict(tree=dict(sha='d'*40))):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'original stage'):
+                verify(parent=dict(stage, **change))
+
+    def test_maintenance_tree_reverses_only_exact_regular_blob_changes(self):
+        entry = b'100644 test.py\0' + b'a'*20
+        sibling = b'100755 other\0' + b'b'*20
+        restore = action_guard.restore_entry
+        self.assertEqual(restore(sibling + entry, b'100644 test.py', b'a'*20, b'c'*20),
+                         sibling + entry[:-20] + b'c'*20)
+        for bad in (sibling, entry + entry, entry[:-1] + b'b', entry.replace(b'100644', b'120000'),
+                    entry.replace(b'100644', b'100755'), entry.replace(b'test.py', b'test.py.old')):
+            with self.subTest(tree=bad), self.assertRaisesRegex(ValueError, 'maintenance tree'):
+                restore(bad, b'100644 test.py', b'a'*20, b'c'*20)
+
     def test_existing_publisher_must_not_rebuild(self):
         data = (Path(__file__).resolve().parents[1] / '.github/workflows/akn4eu-release.yml').read_text()
         self.assertIn("if: inputs.phase == 'check'", data.split('  build:\n', 1)[1].split('    steps:', 1)[0])
