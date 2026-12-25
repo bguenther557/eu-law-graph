@@ -11,6 +11,27 @@ import subprocess
 
 WIRE = runpy.run_path(str(Path(__file__).resolve().with_name('transport.py')))
 
+# One reviewed code-only child of the final stage. No renewed deadline or restaging.
+STAGED_HEAD = '723b5dd926ee1dc137853e415e17380a78c1773a'
+STAGED_PARENT = 'ae613f86672c9f4c2154f4cabd92c9c8cde631fb'
+MAINTENANCE_MESSAGE = ('fix: isolate transfer tests and verify the maintenance successor of a staged batch\n\n'
+                       'Preserve the staged request, release notes and active pointer.')
+MAINTENANCE_BATCH = dict(
+    operation='042b098d9f2c583d0fb826f1c87a498319f73a129278ec6cb95acabd0199336f',
+    expected='c9a5470bce6c5f3d8f511b6ee234a67c8355ff94684a44e73a72ebd5bacff496',
+    request='22c24cedef6e90a9ceb0e84a8d39fb38aac893008cffaa9a4a76ab2d5f81430a',
+    pointer='ff5ddfe036ad01d5c199a39937295dacaa726e3b', expires='2026-12-26T09:00:00+00:00')
+# Drift check only: omit just this digest's bytes. Independent review must pin the
+# entire guard and actual successor commit before dispatch.
+GUARD_PIN = '3d4c8201c676b53d0ebbc7ec7b649871428111a61a0e178e876b7eee40683e74'
+REPAIRS = {
+    'action_guard.py': ('c0bbf6fd04d20d973894ff2ce4b1ebadc741d978', GUARD_PIN),
+    'test_delivery_bound.py': ('27e0884e8501cff8af8f5bbed5fc1d54caf12af7',
+                               'dc188fc59ad8a33841ac8f58d4d12d51c905befdd021a7cc1f3fb904e51e3245'),
+    'test_transport.py': ('c7a36daa0bd116f9dc58822b856561d5001e19c2',
+                          'e7f0e11648a4cdfd8521fb41e38d128681237995e60afee6948140c36e249598'),
+}
+
 FLOW = '.github/workflows/akn4eu-release.yml'
 WORKFLOW_SHA256 = '15983522375bd68fe0dd932b59ba18a0e8d8a82f5161ca5fc19a93198240a05b'
 # Require a fresh review before Node 24 EOL (2028-04-30). The controller also
@@ -91,8 +112,10 @@ def verify_check(data, env, now, fields=None):
 def api_read(env, endpoint):
     conn = http.client.HTTPSConnection('api.github.com', timeout=30)
     try:
+        # All jobs can verify the public parent without forwarding a token.
+        auth = {} if endpoint == '/git/commits/' + STAGED_HEAD else {'Authorization': 'Bearer ' + env['CHECK_TOKEN']}
         conn.request('GET', '/repos/' + WIRE['REPO'] + endpoint,
-                     headers={'Authorization': 'Bearer ' + env['CHECK_TOKEN'],
+                     headers={**auth,
                               'Accept': 'application/vnd.github+json',
                               'User-Agent': 'eu-law-graph-check', 'X-GitHub-Api-Version': '2022-11-28'})
         with conn.getresponse() as response:
@@ -129,6 +152,64 @@ def verify_artifact(env, fields, now, read):
     return artifact_row(read(endpoint + '/artifacts?per_page=100'), check, fields['artifact'], fields['archive'])
 
 
+def git_read(*args):
+    return subprocess.run(['/usr/bin/git', '--no-replace-objects', '--no-optional-locks',
+                           '-c', 'core.filemode=true', *args], check=True, capture_output=True, timeout=10,
+                          env=dict(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
+                                   GIT_ALLOW_PROTOCOL='', GIT_NO_LAZY_FETCH='1')).stdout
+
+
+def restore_entry(tree, key, new, old):
+    # Git stores mode/name, NUL, then exactly 20 binary bytes per entry.
+    pos, matches = 0, []
+    while pos < len(tree):
+        end = tree.index(b'\0', pos)
+        if tree[pos:end] == key:
+            matches.append(end + 1)
+        pos = end + 21
+    if pos != len(tree) or len(matches) != 1 or tree[matches[0]:matches[0]+20] != new:
+        raise ValueError('maintenance tree entry differs')
+    start, = matches
+    return tree[:start] + old + tree[start+20:]
+
+
+def maintenance_root(head):
+    # Reverse only the three pinned edits in memory. Matching the original root
+    # covers every other name, object and mode, including sparse-excluded paths.
+    def oid(tree):
+        return hashlib.sha1(b'tree ' + str(len(tree)).encode() + b'\0' + tree).digest()
+
+    if (git_read('rev-parse', 'HEAD') != head.encode() + b'\n' or
+            git_read('status', '--porcelain', '-z', '--untracked-files=all', '--ignored')):
+        raise ValueError('maintenance checkout differs')
+    updated = original = git_read('cat-file', 'tree', head + ':relate')
+    for name, (old, pin) in REPAIRS.items():
+        data = (Path('relate') / name).read_bytes()
+        checked = data.replace(pin.encode(), b'', 1) if name == 'action_guard.py' else data
+        if WIRE['sha'](checked) != pin:
+            raise ValueError('maintenance source differs')
+        original = restore_entry(original, b'100644 ' + name.encode(),
+                                 bytes.fromhex(WIRE['blob'](data)), bytes.fromhex(old))
+    root = git_read('cat-file', 'tree', head + '^{tree}')
+    return oid(restore_entry(root, b'40000 relate', oid(updated), oid(original))).hex()
+
+
+def verify_maintenance(fields, expected):
+    if not all(fields[key] == value for key, value in MAINTENANCE_BATCH.items()):
+        raise ValueError('maintenance batch differs')
+    # Depth-one checkout hides parents from rev-list, not from the commit object.
+    header, message = git_read('cat-file', 'commit', fields['head']).split(b'\n\n', 1)
+    parents = [line for line in header.split(b'\n') if line.startswith(b'parent ')]
+    text = MAINTENANCE_MESSAGE.encode()
+    if parents != [b'parent ' + STAGED_HEAD.encode()] or message not in (text, text + b'\n'):
+        raise ValueError('maintenance commit differs')
+    root = maintenance_root(fields['head'])
+    stage = api_read({}, '/git/commits/' + STAGED_HEAD)
+    if not (stage['sha'] == STAGED_HEAD and [p['sha'] for p in stage['parents']] == [STAGED_PARENT]
+            and stage['message'] == expected and stage['tree']['sha'] == root):
+        raise ValueError('original stage or tree differs')
+
+
 def main():
     now = dt.datetime.now(dt.timezone.utc)
     env = os.environ
@@ -142,9 +223,11 @@ def main():
         public = runpy.run_path(str(Path(__file__).resolve().with_name('publish.py')))
         _, request, review, _ = public['reviewed'](Path('.'), fields['operation'], fields['expected'])
         expected = WIRE['stage_message'](request['version'],fields['operation'],'complete.json',fields['expires'])
-        checked = subprocess.run(['/usr/bin/git','show','-s','--format=%B',fields['head']],
-                                 check=True,capture_output=True,timeout=10).stdout.decode().rstrip('\n')
-        if review['request_sha256'] != fields['request'] or expected != checked:
+        if review['request_sha256'] != fields['request']:
+            raise ValueError('request does not match workflow ticket')
+        if fields['operation'] == MAINTENANCE_BATCH['operation'] and fields['head'] != STAGED_HEAD:
+            verify_maintenance(fields, expected)
+        elif expected != git_read('show', '-s', '--format=%B', fields['head']).decode().rstrip('\n'):
             raise ValueError('request does not match workflow ticket')
     print('Transport ticket verified:', env['TICKET'])
     print('Runtime policy verified:', RUNTIME, 'review before', RECHECK_BY)
