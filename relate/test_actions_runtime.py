@@ -97,20 +97,37 @@ class Runtime(unittest.TestCase):
                     conclusion='success', run_attempt=1, updated_at='2027-01-01T11:35:10Z')
         g.verify_check(data, env, now)
         completed = dt.datetime.fromisoformat(data['updated_at'].replace('Z', '+00:00'))
-        for elapsed in (dt.timedelta(0), dt.timedelta(hours=4), dt.timedelta(hours=6)):
+        for elapsed in (dt.timedelta(0), dt.timedelta(hours=2)):
             with self.subTest(elapsed=elapsed):
                 g.verify_check(data, env, completed + elapsed)
-        for elapsed in (dt.timedelta(microseconds=-1), dt.timedelta(hours=6, microseconds=1)):
+        for elapsed in (dt.timedelta(microseconds=-1), dt.timedelta(hours=2, microseconds=1)):
             with self.subTest(elapsed=elapsed), self.assertRaisesRegex(ValueError, 'Check is not fresh'):
                 g.verify_check(data, env, completed + elapsed)
         with self.assertRaisesRegex(ValueError, 'exact commit'):
-            g.verify_check(data, dict(env, GITHUB_SHA='c'*40), completed + dt.timedelta(hours=4))
+            g.verify_check(data, dict(env, GITHUB_SHA='c'*40), completed + dt.timedelta(hours=1))
         for key, wrong in [('id',124),('head_sha','c'*40),('head_branch','dev'),('event','push'),
                            ('path','bad'),('actor',{'login':'other'}),('run_attempt',2),
                            ('display_title','unrelated'),('status','queued'),('conclusion','failure'),
                            ('updated_at','2026-12-01T00:00:00Z'),('updated_at','2027-01-02T00:00:00Z')]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 g.verify_check(dict(data, **{key:wrong}),env,now)
+
+    def test_promotion_reconstructs_historical_ticket_and_never_renews_age(self):
+        import action_guard as g
+        wire = g.WIRE
+        fields = dict(g.PROMOTION, head='b'*40, phase='publish')
+        self.assertEqual(wire['bind'](wire['check_fields'](fields)), g.PROMOTION['check_ticket'])
+        ticket = wire['bind'](fields)
+        activation = dict(fields, phase='activate', publish_run='15', publish_ticket=ticket,
+                          release='16', manifest='c'*64)
+        self.assertEqual(wire['publish_fields'](activation), fields)
+        cap = wire['PROMOTION_COMPLETED'] + dt.timedelta(hours=6)
+        for f, action in ((fields, 'draft'), (fields, 'asset:eu-law-graph.rl'), (fields, 'publish'),
+                          (activation, 'activate')):
+            t = wire['bind'](f)
+            wire['send_stamp'](f, t, action, cap - dt.timedelta(microseconds=1))
+            with self.assertRaisesRegex(ValueError, 'promotion window closed'):
+                wire['send_stamp'](f, t, action, cap)
 
     def test_no_publication_without_transfer_identity(self):
         self.assertTrue(hasattr(publish,'verify_delivery'), 'missing transfer validation')
