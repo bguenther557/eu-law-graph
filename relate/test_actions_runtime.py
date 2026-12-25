@@ -96,6 +96,15 @@ class Runtime(unittest.TestCase):
                     path=g.FLOW, display_title='EU Law Graph '+env['OP']+' · check', status='completed',
                     conclusion='success', run_attempt=1, updated_at='2027-01-01T11:35:10Z')
         g.verify_check(data, env, now)
+        completed = dt.datetime.fromisoformat(data['updated_at'].replace('Z', '+00:00'))
+        for elapsed in (dt.timedelta(0), dt.timedelta(hours=4), dt.timedelta(hours=6)):
+            with self.subTest(elapsed=elapsed):
+                g.verify_check(data, env, completed + elapsed)
+        for elapsed in (dt.timedelta(microseconds=-1), dt.timedelta(hours=6, microseconds=1)):
+            with self.subTest(elapsed=elapsed), self.assertRaisesRegex(ValueError, 'Check is not fresh'):
+                g.verify_check(data, env, completed + elapsed)
+        with self.assertRaisesRegex(ValueError, 'exact commit'):
+            g.verify_check(data, dict(env, GITHUB_SHA='c'*40), completed + dt.timedelta(hours=4))
         for key, wrong in [('id',124),('head_sha','c'*40),('head_branch','dev'),('event','push'),
                            ('path','bad'),('actor',{'login':'other'}),('run_attempt',2),
                            ('display_title','unrelated'),('status','queued'),('conclusion','failure'),
