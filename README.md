@@ -4,8 +4,6 @@
 
 EU Law Graph connects provisions of EU legislation with guidance and judgments. Each confirmed relationship comes with a rationale and references to its supporting passages. Use it to find a passage, inspect the rationale behind a mapping, or challenge it against the official sources. This project is independent of the EU and is not an official AKN4EU XML distribution.
 
-The [trademark policy](./docs/TRADEMARK_POLICY.md) explains how to refer to the project, cite a release and label forks.
-
 ## Scope
 
 The graph covers EU information security, artificial intelligence and data protection. It includes cross-sector rules and their interpretation. Sector-specific coverage is limited to **telecommunications, managed services (MSPs), data centre services, managed security services (MSSPs) and finance**.
