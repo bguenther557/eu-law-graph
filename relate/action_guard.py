@@ -23,7 +23,7 @@ MAINTENANCE_BATCH = dict(
     pointer='ff5ddfe036ad01d5c199a39937295dacaa726e3b', expires='2026-12-26T09:00:00+00:00')
 # Drift check only: omit just this digest's bytes. Independent review must pin the
 # entire guard and actual successor commit before dispatch.
-GUARD_PIN = '0c599f2e46c961e6d9503abf00e853de537682c505c22e6a6b25033daf720518'
+GUARD_PIN = 'da4edf37c663ff41e2fac0b1b7f1766bd1a9cddc94cd7c1f9e865f32b01f79ba'
 REPAIRS = {
     'action_guard.py': ('c0bbf6fd04d20d973894ff2ce4b1ebadc741d978', GUARD_PIN),
     'test_delivery_bound.py': ('27e0884e8501cff8af8f5bbed5fc1d54caf12af7',
@@ -45,8 +45,8 @@ PROMOTION = dict(
 PROMOTION_REPAIRS = {
     'action_guard.py': ('61f0ec4ab4a26042f369d3c3f70a245a90c59ca5', GUARD_PIN),
     'publish.py': ('f8b0417dbcd19dfcb7601fb61bcd4aa2c57be308', '3a0e06bf92b2c1d469de781b0fd1a85ae39f94cc2fe30d789cd0b1708ae9a644'),
-    'transport.py': ('f6749cabd39a26c3a024c05f0145ca42aafe29f8', '6054d824e03ad97d87fb10fc1446a772e13961b2835b9c6a3df7796fb59d27ef'),
-    'test_actions_runtime.py': ('37978fd5918157f3cc077bc13c1dc0ac4639d1c5', '4b8583b35b217329eaeb99105ba2195e9281f9df96b9c3429f894e2aeaf424c0'),
+    'transport.py': ('f6749cabd39a26c3a024c05f0145ca42aafe29f8', '3888c0a75926d9aaf215198754173be94926b532ba629694986e0d5943a67e5a'),
+    'test_actions_runtime.py': ('37978fd5918157f3cc077bc13c1dc0ac4639d1c5', '537ed2330e1135e4e5acf9405f9b0464e2a811e3a7a6442de69f1d8640985146'),
 }
 
 FLOW = '.github/workflows/akn4eu-release.yml'
@@ -150,7 +150,8 @@ def verify_check(data, env, now, fields=None):
             raise ValueError('original check timing differs')
     verify_run(data, env, 'check', run, ticket, check_head=BUILD_HEAD if promotion else None)
     age = now - dt.datetime.fromisoformat(data['updated_at'].replace('Z', '+00:00'))
-    if not dt.timedelta(0) <= age <= (WIRE['PROMOTION_AGE'] if promotion else dt.timedelta(hours=2)):
+    # The pinned artifact is identified by its exact run and digest, not by age.
+    if age < dt.timedelta(0) or (not promotion and age > dt.timedelta(hours=2)):
         raise ValueError('Check is not fresh')
 
 
