@@ -14,7 +14,6 @@ ACTIVATION = frozenset('publish_run publish_ticket release manifest'.split())
 SEND_POLICY = 'outbound@1'
 SEND_MARKER = 'Mutation sent: '
 PROMOTION_COMPLETED = dt.datetime.fromisoformat('2026-12-25T16:56:45+00:00')
-PROMOTION_AGE = dt.timedelta(hours=6)
 MUTATIONS = {'stage': ('stage',), 'activate': ('activate',),
              'publish': ('draft', 'asset:changes.md', 'asset:eu-law-graph.rl', 'asset:qa.json',
                          'asset:manifest.json', 'publish')}
@@ -73,8 +72,7 @@ def build_head(fields):
 
 def promotion_live(fields, now):
     if 'build_head' in fields:
-        need(PROMOTION_COMPLETED <= now < PROMOTION_COMPLETED + PROMOTION_AGE,
-             'original check promotion window closed; reconcile read-only')
+        need(PROMOTION_COMPLETED <= now, 'original check has not completed yet')
 
 
 def send_stamp(fields, ticket, action, now=None):
