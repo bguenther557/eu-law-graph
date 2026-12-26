@@ -13,6 +13,7 @@ CHECK = frozenset('check_run check_ticket artifact archive candidate'.split())
 ACTIVATION = frozenset('publish_run publish_ticket release manifest'.split())
 SEND_POLICY = 'outbound@1'
 SEND_MARKER = 'Mutation sent: '
+PROMOTION_COMPLETED = dt.datetime.fromisoformat('2026-12-25T16:56:45+00:00')
 MUTATIONS = {'stage': ('stage',), 'activate': ('activate',),
              'publish': ('draft', 'asset:changes.md', 'asset:eu-law-graph.rl', 'asset:qa.json',
                          'asset:manifest.json', 'publish')}
@@ -65,6 +66,15 @@ def send_fields(data):
     return {'send_policy': SEND_POLICY}
 
 
+def build_head(fields):
+    return fields.get('build_head', fields['head'])
+
+
+def promotion_live(fields, now):
+    if 'build_head' in fields:
+        need(PROMOTION_COMPLETED <= now, 'original check has not completed yet')
+
+
 def send_stamp(fields, ticket, action, now=None):
     """Use the sender's UTC clock at the prepared outbound call, not dispatch time."""
     need(send_fields(fields) and hexed(ticket) and action in MUTATIONS[fields['phase']],
@@ -72,6 +82,7 @@ def send_stamp(fields, ticket, action, now=None):
     now = dt.datetime.now(dt.timezone.utc) if now is None else now
     stamp = now.isoformat()
     live(fields['expires'], instant(stamp))
+    promotion_live(fields, now)
     return dict(ticket=ticket, action=action, sent_at=stamp)
 
 
@@ -85,6 +96,7 @@ def verify_sends(fields, ticket, sends, *, lower=None, upper=None):
              row['ticket'] == ticket and row['action'] in order, 'mutation send evidence differs from ticket')
         sent = instant(row['sent_at'])
         live(fields['expires'], sent)
+        promotion_live(fields, sent)
         # GitHub run metadata is ordinarily only second-resolution.
         need((previous is None or previous <= sent) and
              (upper is None or sent.replace(microsecond=0) <= upper), 'mutation send outside run or intent')
@@ -102,13 +114,16 @@ def bind(fields):
     expected = COMMON | (CHECK if phase != 'check' else set()) | (ACTIVATION if phase == 'activate' else set())
     if phase != 'check':
         expected = expected | send_fields(fields).keys()
+        if 'build_head' in fields:
+            need(send_fields(fields) and fields['build_head'] != fields['head'], 'invalid promotion heads or send policy')
+            expected = expected | {'build_head'}
     need(set(fields) == expected, 'dispatch fields')
     for key in expected - {'phase', 'expires', 'send_policy'}:
         value = fields[key]
         if key in {'check_run', 'publish_run', 'release', 'artifact'}:
             ok = positive(value)
         else:
-            ok = hexed(value, 40 if key in ('head', 'pointer') else 64)
+            ok = hexed(value, 40 if key in ('head', 'pointer', 'build_head') else 64)
         need(ok, 'dispatch field: ' + key)
     instant(fields['expires'])
     return sha(b'eu-law-graph/workflow-ticket@1\n' + enc(fields))
@@ -119,11 +134,12 @@ def title(op, phase, ticket=None):
 
 
 def check_fields(fields):
-    return dict({k: fields[k] for k in COMMON}, phase='check')
+    return dict({k: fields[k] for k in COMMON}, phase='check', head=build_head(fields))
 
 
 def publish_fields(fields):
-    return dict({k: fields[k] for k in COMMON | CHECK}, phase='publish', **send_fields(fields))
+    target = COMMON | CHECK | ({'build_head'} if 'build_head' in fields else set())
+    return dict({k: fields[k] for k in target}, phase='publish', **send_fields(fields))
 
 
 def checked_file(p):
