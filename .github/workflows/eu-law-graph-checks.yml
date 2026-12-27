@@ -9,7 +9,7 @@ on:
         required: true
 permissions: {}
 concurrency:
-  group: akn4eu-publisher
+  group: akn4eu-contracts-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   contracts:
