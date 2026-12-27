@@ -1,78 +1,13 @@
-name: EU Law Graph sealed package
-run-name: Package ${{ inputs.phase }} ${{ inputs.stage }}
+name: Retired package publisher
 on:
-  workflow_dispatch:
-    inputs:
-      phase:
-        type: choice
-        options: [draft, finish, audit, activate, reader]
-        required: true
-      stage:
-        type: string
-        required: true
-      ticket:
-        type: string
-        required: true
-      signature:
-        type: string
-        required: true
+  workflow_call:
 permissions: {}
-concurrency:
-  group: akn4eu-publisher
-  cancel-in-progress: false
-env:
-  PHASE: ${{ inputs.phase }}
-  STAGE: ${{ inputs.stage }}
-  TICKET: ${{ inputs.ticket }}
-  SIGNATURE: ${{ inputs.signature }}
 jobs:
-  observe:
-    if: github.repository == 'bguenther557/eu-law-graph' && github.repository_id == '1312709195' && github.repository_owner_id == '225951116' && github.actor == 'bguenther557' && github.triggering_actor == 'bguenther557' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && contains(fromJSON('["audit","reader"]'),inputs.phase)
+  retired:
     runs-on: ubuntu-24.04
-    timeout-minutes: 360
-    permissions:
-      contents: read
-    steps: &package_steps
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          path: source
-          # The reader phase also verifies the pointer at the activation parent.
-          fetch-depth: 2
-          persist-credentials: false
-          sparse-checkout: |
-            relate
-            .github/workflows
-      - name: Authenticate immutable order before loading data
+    permissions: {}
+    steps:
+      - name: Refuse publication
         run: |
-          set -euo pipefail
-          test "$(git -C source rev-parse HEAD)" = "$GITHUB_SHA"
-          python3 -IB source/relate/package_action.py admit
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          # The preceding signature check requires this exact 40-hex commit. Never run staged code.
-          ref: ${{ inputs.stage }}
-          path: incoming
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /wire/
-      - name: Prepare the verification engine
-        run: |
-          set -euo pipefail
-          test "$(git -C incoming rev-parse HEAD)" = "$STAGE"
-          python3 -m venv "$RUNNER_TEMP/engine"
-          "$RUNNER_TEMP/engine/bin/python" -Im pip install --retries 10 --timeout 120 --only-binary=:all: --no-deps --require-hashes -r source/relate/requirements.lock
-      - name: Verify the sealed graph without a write credential
-        run: '"$RUNNER_TEMP/engine/bin/python" -IB source/relate/package_action.py verify'
-      - name: Execute the single signed phase
-        env:
-          PACKAGE_TOKEN: ${{ github.token }}
-        run: 'python3 -IB source/relate/package_action.py execute'
-  change:
-    if: github.repository == 'bguenther557/eu-law-graph' && github.repository_id == '1312709195' && github.repository_owner_id == '225951116' && github.actor == 'bguenther557' && github.triggering_actor == 'bguenther557' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && contains(fromJSON('["draft","finish","activate"]'),inputs.phase)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 360
-    permissions:
-      contents: write
-    steps: *package_steps
+          echo 'This publication route is retired. No release action has been taken.' >&2
+          exit 1
