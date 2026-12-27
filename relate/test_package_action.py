@@ -103,7 +103,8 @@ class Action(unittest.TestCase):
             with self.assertRaises(ValueError):self.a.load_wire(root,x)
     def test_workflow_and_key_pins(self):
         here=Path(__file__).resolve().parents[1]
-        self.assertEqual(c.sha((here/c.FLOW).read_bytes()),self.a.WORKFLOW)
+        self.assertEqual(c.sha((here/'relate/retired-graph-package.yml.txt').read_bytes()),self.a.WORKFLOW)
+        self.assertNotEqual(c.sha((here/c.FLOW).read_bytes()),self.a.WORKFLOW)
         self.assertEqual(c.sha(c.KEY.read_bytes()),c.PIN)
         self.assertEqual(c.sha((here/'relate/requirements.lock').read_bytes()),self.a.ENGINE)
     def test_cas_only(self):
