@@ -1,4 +1,10 @@
-# Sealed package protocol
+# Sealed package protocol — retired
+
+**Publication is paused.** The project will not provision a dedicated release signing key. The former publisher has been retired, not switched to accepting unsigned requests. Its entry point no longer accepts manual dispatches and grants no repository permissions. Existing releases, their evidence and the [public reader](READER.md) are unaffected. Private preparation and read-only CI do not authorize any public transfer.
+
+## Historical design only — not operating instructions
+
+The remainder documents the original contract for historical verification. The original workflow bytes are retained only as a non-executable [test fixture](retired-graph-package.yml.txt). Its checks remain intact. Do not issue new tickets for this route or re-enable a legacy writer.
 
 `graph-package.yml` accepts one authenticated phase at a time. A technical merge, planning job, review, branch or package is not permission to release. Never publish private input, the build environment, a signing key or its private evidence. The signing key is not a GitHub access token. The public verification key is pinned in the workflow source. A valid signature is necessary but does not replace the operator's scope, source, reuse, privacy and approval controls. For an unapproved candidate the process ends with private verification, without staging.
 
