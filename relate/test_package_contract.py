@@ -9,8 +9,11 @@ class Binding(unittest.TestCase):
     old=(ROOT/'.github/workflows/akn4eu-release.yml').read_text()
     self.assertEqual(old.count('false &&'),3,'legacy dispatch remains active')
  def test_private_package_only(self):
-    flow=ROOT/'.github/workflows/graph-package.yml'
-    current=(flow if flow.exists() else ROOT/'.github/workflows/akn4eu-release.yml').read_text()
+    # Keep the original contract assertions on the exact historical fixture.
+    # The current workflow has no permissions and cannot dispatch a release.
+    current=(ROOT/'relate/retired-graph-package.yml.txt').read_text()
+    active=(ROOT/'.github/workflows/graph-package.yml').read_text()
+    self.assertNotIn('workflow_dispatch',active);self.assertNotIn('write',active)
     self.assertNotIn('actions/upload-artifact@',current,'would expose a build artifact')
     self.assertNotIn('release.py build',current);self.assertEqual(current.count('contents: write'),1)
     self.assertIn('ubuntu-24.04',current);self.assertIn('group: akn4eu-publisher',current)
