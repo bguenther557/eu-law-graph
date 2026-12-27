@@ -33,7 +33,7 @@ REPAIRS = {
 }
 
 FLOW = '.github/workflows/akn4eu-release.yml'
-WORKFLOW_SHA256 = '15983522375bd68fe0dd932b59ba18a0e8d8a82f5161ca5fc19a93198240a05b'
+WORKFLOW_SHA256 = 'd9ae94897c47e6e344e95bd98ba894cbcedf3d27e071ca8d8a3c9f5c1e896e31'
 # Require a fresh review before Node 24 EOL (2028-04-30). The controller also
 # checks each upstream action.yml and the complete runner logs on every run.
 RECHECK_BY = dt.date(2027, 10, 1)
