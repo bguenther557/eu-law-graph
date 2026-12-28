@@ -54,13 +54,46 @@ def validate(r,m):
     delta.fields(r,FIELDS,'batch');g.require(r['schema']=='akn4eu/batch@1','batch schema')
     for key in ('operation_id','run_id','source_sha256','predecessor','parent_manifest_sha256'):delta.check_sha(r[key],key)
     g.require(r['operation_id']==delta.digest(r,'operation_id') and r['document_key']=='batch:'+r['run_id'],'batch identity')
+    _content(r,m)
+    if r['revisions']:
+        import revisions, judgments
+        for row in r['revisions']:
+            if row['action']=='judgment':
+                g.require(row['predecessor']==r['predecessor'],'judgment predecessor')
+                judgments._envelope(row)
+            else:
+                revisions._envelope(row,r['predecessor'])
+    delta.fields(r['qa'],'aggregate','joint review');reports=delta.array(r['qa']['aggregate'],'joint review')
+    g.require(len(reports)==2,'two corpus reviews required');who={c['qa']['author'] for c in r['changes']};prev=None;target=subject(r)
+    for i,report in enumerate(reports,1):
+        delta.fields(report,'round reviewer subject_sha256 previous_sha256 outcome checks report','joint report')
+        delta.public_json(report);actor=report['reviewer'];delta.prose(report['report'],'empty report')
+        g.require(re.fullmatch('[a-z][a-z0-9-]{1,63}',actor) and actor not in who,'joint reviewer conflict');who.add(actor)
+        g.require(type(report['round']) is int and report['round']==i and report['subject_sha256']==target and report['previous_sha256']==prev and report['outcome']=='pass' and report['checks']==dict.fromkeys(CHECKS,'pass'),'joint review mismatch')
+        prev=g.digest(report)
+
+def _draft(r,m):
+    """Private shape only. A draft can never be submitted to validate/fold."""
+    delta.fields(r,FIELDS.replace(' operation_id','').replace(' qa',''),'batch draft')
+    g.require(r['schema']=='akn4eu/batch@1', 'draft schema')
+    if delta.array(r['revisions'],'revisions'):
+        import revisions
+        for row in r['revisions']:
+            revisions.conditional(row,r['predecessor'])
+    for key in ('run_id','source_sha256','predecessor','parent_manifest_sha256'):delta.check_sha(r[key],key)
+    g.require(r['document_key']=='batch:'+r['run_id'],'draft identity')
+    # Bind draft bytes for the PDF identity check only, never a QA verdict.
+    g.require(all('operation_id' not in c for c in r['changes']), 'not a draft')
+    _content(r,m,draft=True)
+
+def _content(r,m,*,draft=False):
     g.require(m['logical_sha256']==r['predecessor'] and g.sha(g.enc(m)+'\n')==r['parent_manifest_sha256'],'stale active edition')
     changes=delta.array(r['changes'],'instruments');revs=delta.array(r['revisions'],'revisions');lane=r['lane']
     g.require(lane in ('special','weekly','night') and (changes or revs),'empty or unknown run')
     if lane=='special':g.require(len(changes)==5 and not any(c['instrument']['case_law'] for c in changes) and not any(x['action']=='judgment' for x in revs) and r['parent_manifest_sha256']==v.BASE_MANIFEST,'one initial set of five')
     elif lane=='weekly':g.require(admissions(changes,revs)<=5,'weekly intake exceeded')
     else:g.require(changes and not revs,'nightly scope')
-    delta.bind_pdf_order(r)
+    delta.bind_pdf_order(dict(r,changes=[dict(c,operation_id=g.digest(c)) for c in changes]) if draft else r)
     for member in changes:
         delta.first_admission_sources(member)
     g.require(all(x['as_of']<=r['date'] for x in revs),'revision postdates batch')
@@ -72,14 +105,6 @@ def validate(r,m):
     note=delta.prose(r['notes'],'missing notes');delta.public_json(note)
     g.require(note.startswith('# ') and 'v'+r['version'] in note.splitlines()[0] and '\n## TL;DR\n' in note and DISCLAIMER in note and note.endswith('\n'),'English release note contract')
     g.require(set(re.findall(r'(?<!\w)#([1-9]\d*)\b',note))==set(map(str,issues.values())),'release note issues')
-    delta.fields(r['qa'],'aggregate','joint review');reports=delta.array(r['qa']['aggregate'],'joint review')
-    g.require(len(reports)==2,'two corpus reviews required');who={c['qa']['author'] for c in changes};prev=None;target=subject(r)
-    for i,report in enumerate(reports,1):
-        delta.fields(report,'round reviewer subject_sha256 previous_sha256 outcome checks report','joint report')
-        delta.public_json(report);actor=report['reviewer'];delta.prose(report['report'],'empty report')
-        g.require(re.fullmatch('[a-z][a-z0-9-]{1,63}',actor) and actor not in who,'joint reviewer conflict');who.add(actor)
-        g.require(type(report['round']) is int and report['round']==i and report['subject_sha256']==target and report['previous_sha256']==prev and report['outcome']=='pass' and report['checks']==dict.fromkeys(CHECKS,'pass'),'joint review mismatch')
-        prev=g.digest(report)
 
 def check_unique(G):
     identities={};judgments=set();sources=set()
@@ -122,7 +147,9 @@ def fold(G,r,m):
         key=c['document_key'];work=delta.work(key)
         g.require(key.endswith(':eng') and work not in identities and c['source_sha256'] not in sources,'duplicate work, edition or language')
         g.require(not (key.startswith('celex:52026XC06013@') and delta.LEGACY_GUIDE in successor.registered(G)),'known parallel publication')
-        g.require(c['instrument']['metadata']['publication_date']<=r['date'],'unpublished expression')
+        published=delta._published(c['instrument']['metadata'])
+        g.require(delta.date(c['instrument']['metadata']['document_date'])<=delta.date(r['date']) and
+                  (published is None or published<=delta.date(r['date'])),'unpublished expression')
         meta=c['instrument']['metadata']
         g.require(meta['case_law_research']['cutoff_date']<=r['date'] and all(x['verified_on']<=r['date'] for x in meta['source_attributions']['records']),'source verified after batch date')
         if r['lane']=='special':g.require(initial_scope(key),'initial scope')
