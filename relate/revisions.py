@@ -547,8 +547,71 @@ def _mapping_closure(G, events):
             'unclaimed or disconnected historical mapping')
 
 
+def review_priors(G, rows):
+    """Project selected assertions and every anchor from the verified parent only."""
+    records = {}
+    for row in rows:
+        refs = [p['prior'] for p in row['sources'] if p['prior'] is not None]
+        if row['prior'] is not None:
+            refs.append(row['prior'])
+        if row['action'] in UNIT:
+            refs.extend(row['proposal']['incident'])
+        for ref in refs:
+            uid = ref['uid']
+            require(ref == prior(G, uid), 'stale revision prior')
+            label, p = G.nodes[uid]
+            if label == 'RelationAssertion':
+                require(p['status'] != 'historical' and not p.get('retired_by'), 'not current')
+                records[uid] = dict(assertion=p, anchors=[])
+    if records:
+        for source, kind, target, _ in G.edges:
+            if kind == 'ANCHOR' and source in records:
+                label, anchor = G.nodes[target]
+                require(label == 'EvidenceAnchor' and anchor['revision'] == source, 'prior anchor drift')
+                records[source]['anchors'].append(anchor)
+        for record in records.values():
+            record['anchors'].sort(key=lambda p: p['position'])
+    return records
+
+
+def _conditional_edge(edge):
+    require(type(edge) is dict and 'review' not in edge, 'preaccepted revision edge')
+    return dict(edge, review=dict(status='accepted', independent_qa_rounds=2))
+
+
 def issue_key(row):
-    return 'revision:' + digest([row['action'], row['prior'], row['proposal']])
+    # The issue must identify the same proposal before and after the reviews.
+    # The conditional marker participates in the digest, never an actual vote.
+    proposal = row['proposal']
+    if (row['action'] in ('replace', 'densify') and type(proposal) is dict
+            and 'review' not in proposal and 'reviews' not in row):
+        proposal = _conditional_edge(proposal)
+    return 'revision:' + digest([row['action'], row['prior'], proposal])
+
+
+def conditional(row, predecessor):
+    """Exact prospective subject only. No submitted votes, no reviewed event."""
+    d.fields(row, 'schema predecessor action prior proposal sources as_of author reason issue_key', 'revision draft')
+    _public(row)
+    require(row['schema'] == SCHEMA and row['predecessor'] == predecessor, 'revision predecessor')
+    d.check_sha(row['author'], 'author commitment')
+    d.prose(row['reason'], 'revision reason')
+    d.date(row['as_of'])
+    d.array(row['sources'], 'revision sources', True)
+    action, proposal = row['action'], row['proposal']
+    require(action in (*UNIT, 'replace', 'withdraw', 'densify', 'judgment'), 'unsupported revision draft')
+    require((row['prior'] is None) == (action in ('densify', 'judgment')), 'revision draft prior')
+    if action == 'judgment':
+        import judgments
+        require(row['issue_key'] == judgments.issue_key(row), 'judgment issue')
+        proposal = dict(proposal, links=[_conditional_edge(e) for e in d.array(proposal['links'], 'links', True)])
+    else:
+        if action in ('replace', 'densify'):
+            proposal = _conditional_edge(proposal)
+        elif action == 'withdraw':
+            require(proposal is None, 'withdrawal proposal')
+        require(row['issue_key'] == issue_key(dict(row, proposal=proposal)), 'revision issue')
+    return dict(row, proposal=proposal)
 
 
 def subject(row):
@@ -588,7 +651,7 @@ def _validate_reviews(row):
         previous = digest(report)
 
 
-def _validate(G, row, predecessor):
+def _envelope(row, predecessor):
     d.fields(row, 'schema predecessor action prior proposal sources as_of author reason issue_key reviews', 'revision')
     _public(row)
     require(row['schema'] == SCHEMA and row['predecessor'] == predecessor, 'revision predecessor')
@@ -597,6 +660,122 @@ def _validate(G, row, predecessor):
     d.date(row['as_of'])
     d.array(row['sources'], 'revision sources', True)
     _validate_reviews(row)
+
+
+_LINKS = ('replace', 'withdraw', 'densify')
+_CREDIT = '/instrument/metadata/source_attributions/records/0'
+_MEDIA_UNIT = re.compile(r'o:([a-f0-9]{40}):(/instrument/(?:nodes|headings)/(?:0|[1-9][0-9]*))')
+_MEDIA_FIELDS = ('document_key celex document document_date publication_date akn4eu_frbr_language '
+                 'akn4eu_document_name akn4eu_root_element akn4eu_frbrprescriptive source_attributions')
+
+
+def _link_media(row, proof):
+    """Classify an official route; this alone never authenticates the source."""
+    if row.get('action') not in _LINKS or _scoped(row) or proof['celex'] in REVISION_XHTML:
+        return None
+    key = proof['prior']['uid'].split('/')[0]
+    url, h = proof['official_url'], proof['source_sha256']
+    media = d._oj_media(key, url)
+    if media:
+        d.official(key, url)
+        d.check_sha(h, 'OJ witness digest')
+        d.bind_pdf_source(key, url, h)
+        require(row.get('schema') == SCHEMA and _MEDIA_UNIT.fullmatch(proof['prior']['origin'])
+                and proof['celex'] not in _ERRATA_XHTML and all(proof[k] is True for k in _FLAGS),
+                'unbound OJ link witness')
+        require(all(h != pin[1] and not url.startswith(d.CELLAR + pin[0][:36])
+                    for pin in (*REVISION_XHTML.values(), *_ERRATA_XHTML.values())), 'reserved OJ witness')
+    return media
+
+
+def _origin_media(G, row, proof):
+    if row.get('action') not in _LINKS:
+        return False
+    unit = G.nodes[proof['prior']['uid']][1]
+    origin = _MEDIA_UNIT.fullmatch(unit['origin'])
+    admitted = (origin and unit['doc'].startswith('celex:') and
+                'o:' + origin[1] + ':' + _CREDIT + '/manifestation' in G.nodes)
+    route = _link_media(row, proof)
+    require(not admitted or route, 'displaced admitted OJ witness')
+    return bool(route)
+
+
+def _frozen_media(G, row, proof, u, projection, replay=None):
+    """Replay the admitted native artifact, not a document-key lookup or a proposed URL."""
+    from provenance import GraphAccess, Replay
+    if replay is None:
+        replay = Replay(GraphAccess(G), [])
+    blob, ptr = _MEDIA_UNIT.fullmatch(u['origin']).groups()
+    doc, ref = u['doc'], u['uid']
+    desc = replay.node('SourceArtifact', 'file:' + blob)
+    require(desc['blob'] == blob and 'edition' not in desc and desc['schema'] == 'akn4eu/change@1',
+            'OJ source artifact')
+    member = replay.source_data(desc)
+    op = member['operation_id']
+    require(member['schema'] == desc['schema'] and desc['path'] == 'change-' + op + '.json'
+            and op == d.digest(member, 'operation_id') and member['document_key'] == doc
+            and d.bind_pdf_member(member), 'admitted OJ member')
+    meta = member['instrument']['metadata']
+    credit = g.at(member, _CREDIT)
+    url, h = member['official_url'], member['source_sha256']
+    require((proof['official_url'], proof['source_sha256'], proof['published_on'], proof['celex']) ==
+            (url, h, meta['publication_date'], meta['celex']), 'admitted OJ identity')
+    expr = replay.node('LegalExpression', 'expr:' + doc)
+    src = g.occ(desc, _CREDIT)
+    mid = 'meta:' + src
+    require(expr['doc'] == doc and not expr['derived'] and expr['language'] == 'eng' and
+            expr['celex'] == u['celex'] and replay.node('SourceManifestation', mid) ==
+            dict(uid=mid, origin=src, url=url, sha256=h, details=enc(credit)), 'OJ manifestation')
+    replay.links(expr['uid'], 'MANIFESTATION', [mid], 'OJ expression source')
+    replay.links(mid, 'ORIGIN', [src], 'OJ attribution origin')
+    replay.links(ref, 'ORIGIN', [u['origin']], 'OJ unit origin')
+    node = g.at(member, ptr)
+    require((node['canonical_ref'], node['id'], node['locator'], node['type'], node['text'], node['text_sha256']) ==
+            (ref, u['local'], u['locator'], u['type'], u['text'], u['text_sha256']) and
+            sha(node['text']) == u['text_sha256'] and proof['quote'] in node['text'], 'admitted OJ passage')
+    admissions = []
+    for label, change in G.nodes.values():
+        if label == 'Change':
+            details = parse(change['details'])
+            for entry in details.get('members', []):
+                if entry.get('artifact') == blob:
+                    require(change['predecessor'] == member['predecessor'] and entry['operation_id'] == op
+                            and entry['document_key'] == doc and entry['source_sha256'] == h
+                            and entry['request_sha256'] == digest(member), 'OJ admission member')
+                    admissions.append(details['date'])
+    require(len(admissions) == 1 and d.date(credit['verified_on']) <= d.date(admissions[0]) <= d.date(row['as_of']),
+            'OJ admission date')
+    if projection is not None:
+        fields = {k:meta[k] for k in _MEDIA_FIELDS.split()}
+        bound = projection.setdefault(doc, dict(date=admissions[0], metadata=fields, units={}))
+        require(bound['date'] == admissions[0] and bound['metadata'] == fields, 'conflicting OJ admissions')
+        bound['units'][ref] = dict(prior=prior(G, ref), id=node['id'], locator=node['locator'],
+                                   first=node['source_page_start'], last=node['source_page_end'])
+
+
+def review_media(G, rows):
+    """Private projection from a verified predecessor; no author-supplied media or new public fields."""
+    result, replay = {}, None
+    for row in rows:
+        if row['action'] not in _LINKS:
+            continue
+        for proof in row['sources']:
+            if _origin_media(G, row, proof):
+                if replay is None:
+                    from provenance import GraphAccess, Replay
+                    replay = Replay(GraphAccess(G), [])
+                _source(G, row, proof, proof['prior']['uid'], projection=result, replay=replay)
+    return result
+
+
+def _validate(G, row, predecessor):
+    _envelope(row, predecessor)
+    previous = _prestate(G, row)
+    review_media(G, [row])  # Also on isolated recovery, which does not apply the revision.
+    return previous
+
+
+def _prestate(G, row):
     if row['action'] == MAPPING:
         mapping_check(G, row)
         _source(G, row, row['sources'][0], row['sources'][0]['prior']['uid'])
@@ -616,7 +795,7 @@ def _validate(G, row, predecessor):
     return p
 
 
-def _source(G, row, proof, ref, *, notice=False):
+def _source(G, row, proof, ref, *, notice=False, projection=None, replay=None):
     d.fields(proof, 'prior celex published_on official_url source_sha256 locator quote quote_sha256 ' + ' '.join(_FLAGS),
              'official evidence')
     require(proof['prior'] == prior(G, ref), 'evidence prior')
@@ -659,8 +838,10 @@ def _source(G, row, proof, ref, *, notice=False):
                     'corrigendum URL')
         else:
             d.official(doc, url)
-            if url.startswith(d.CELLAR):
-                require(h == d.XHTML[code][1], 'CELLAR digest')
+            if _origin_media(G, row, proof):
+                _frozen_media(G, row, proof, u, projection, replay)
+            elif url.startswith(d.CELLAR):
+                require(code in d.XHTML and h == d.XHTML[code][1], 'CELLAR digest')
     return pub
 
 
@@ -918,12 +1099,16 @@ def _verify_edge(G, work, row, previous, keys, reasons, retired):
     return e
 
 
-def _project(work, row, e, previous, event):
-    src, dst = (e[k]['canonical_ref'] for k in ('source', 'target'))
-    ends = [src, dst]
-    identity = digest([sorted(ends) if e['directionality'] == 'symmetric' else ends,
+def edge_identity(e):
+    ends = [e[k]['canonical_ref'] for k in ('source', 'target')]
+    return digest([sorted(ends) if e['directionality'] == 'symmetric' else ends,
                        e['directionality'], e['scope'], e['relation_family'], e['relation'],
                        e.get('reference_role'), e.get('qualifiers'), e['assertion_mode'], e['legal_effect']])
+
+
+def _project(work, row, e, previous, event):
+    src, dst = (e[k]['canonical_ref'] for k in ('source', 'target'))
+    identity = edge_identity(e)
     # Virtual scalar occurrences belong to a review, not to the immutable source JSON.
     # The artifact is the contextual source file. Never reuse an original pointer or edge ID.
     anchor = work.nodes[src][1]['origin']
