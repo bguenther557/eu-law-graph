@@ -11,7 +11,7 @@ class Action(unittest.TestCase):
         self.assertIsNotNone(importlib.util.find_spec('package_action'),'no machine package entry')
         import package_action as a
         self.a=a
-        self.x=dict(schema='elg/package-dispatch@1',repo=c.REPO,repo_id=c.RID,order='a'*64,operation='b'*64,version='2.1.0',phase='finish',number=6,build='a'*40,publisher='b'*40,head='b'*40,stage='c'*40,index='d'*64,parent='e'*64,candidate='f'*64,graph='4'*64,qa='8'*64,release_id=3,asset_id=5)
+        self.x=dict(schema='elg/package-dispatch@2',repo=c.REPO,repo_id=c.RID,order='a'*64,operation='b'*64,version='2.1.0',phase='finish',number=6,build='a'*40,publisher='b'*40,head='b'*40,stage='c'*40,index='d'*64,parent='e'*64,candidate='f'*64,graph='4'*64,qa='8'*64,release_id=3,asset_id=5)
     def _finish(self, fault, retry):
         import package_writer
         from test_package_writer import Service
@@ -29,11 +29,16 @@ class Action(unittest.TestCase):
                 if path=='':
                     # A later read must invalidate the previous draft observation.
                     if final and retry and not self._epoch:raise TimeoutError()
-                    return dict(id=c.RID,full_name=c.REPO,private=False,owner=dict(id=225951116))
-                if path.startswith('/branches/'):return dict(protected=True)
+                    return dict(id=c.RID,full_name=c.REPO,private=False,default_branch='main',
+                                owner=dict(id=225951116,login='other' if final and fault=='owner' else c.OWNER))
+                if path.startswith('/branches/'):
+                    return dict(protected=not (final and fault=='unprotected'),
+                                name='akn-stage/'+('0'*64 if final and fault=='branch' else x['order']),
+                                commit=dict(sha='9'*40 if final and fault=='tip' else x['stage']))
                 if path.startswith('/git/ref/heads/'):
                     stage='9'*40 if final and fault=='stage' else x['stage']
-                    return dict(object=dict(type='commit',sha=stage))
+                    return dict(ref='refs/heads/akn-stage/'+('0'*64 if final and fault=='ref' else x['order']),
+                                object=dict(type='commit',sha=stage))
                 row=svc.get(path)
                 if final and path==release:
                     reads.append(self._epoch)
@@ -61,7 +66,7 @@ class Action(unittest.TestCase):
         self.assertEqual([w[0] for w in svc.writes],expected)
         self.assertEqual(api.sent,expected)
         self.assertIs(svc.release['draft'],bool(fault))
-        if fault:self.assertIsInstance(error,self.a.Veto if fault=='stage' else ValueError)
+        if fault:self.assertIsInstance(error,self.a.Veto if fault in ('stage','tip') else ValueError)
         else:self.assertIsNone(error)
 
     def test_last_draft_read_controls_publish(self):
@@ -70,7 +75,8 @@ class Action(unittest.TestCase):
                 with self.subTest(fault=fault,retry=retry):self._finish(fault,retry)
 
     def test_detached_preconditions(self):
-        self._finish('stage',False)
+        for fault in ('stage', 'tip', 'ref', 'branch', 'owner', 'unprotected'):
+            with self.subTest(fault=fault):self._finish(fault,False)
 
     def test_missing_or_changed_package_and_incomplete_inventory_stop(self):
         from test_package_writer import Service
@@ -83,6 +89,26 @@ class Action(unittest.TestCase):
             with self.assertRaises(ValueError):api.bind_draft(svc.files)
             with self.assertRaises(ValueError):api.change('publish','/releases/'+str(api.rid),dict(draft=False))
             self.assertFalse(api.sent)
+    def test_exact_repo_and_staging_ref_before_any_activation(self):
+        x = dict(self.x, phase='activate')
+        branch = 'akn-stage/'+x['order']
+        repo = dict(id=c.RID, full_name=c.REPO, private=False, default_branch='main',
+                    owner=dict(login=c.OWNER, id=225951116))
+        stage = dict(name=branch, protected=True, commit=dict(sha=x['stage']))
+        ref = dict(ref='refs/heads/'+branch, object=dict(type='commit', sha=x['stage']))
+        api = self.a.API(x, 'offline')
+        items = {'':repo, '/commits/main':dict(sha=x['head']), '/branches/akn-stage%2F'+x['order']:stage,
+                 '/git/ref/heads/'+branch:ref}
+        with patch.object(api,'get',side_effect=items.__getitem__):
+            api.check()
+            for row, changes in [(stage,dict(protected=False)), (stage,dict(protected=1)),
+                                 (stage,dict(name='akn-stage/other')), (stage,dict(commit=dict(sha='0'*40))),
+                                 (ref,dict(ref='refs/heads/other')), (repo,dict(default_branch='other')),
+                                 (repo,dict(owner=dict(login='other', id=225951116))), (repo,dict(private=True))]:
+                with self.subTest(changes=changes), patch.dict(row,changes), self.assertRaises(ValueError):
+                    api.check()
+        self.assertFalse(api.sent)
+
     def test_forbidden_phase(self):
         api=self.a.API(dict(self.x,phase='audit'),'offline')
         with patch.object(api,'_send',side_effect=AssertionError('unexpected write')),self.assertRaises(ValueError):
@@ -101,10 +127,10 @@ class Action(unittest.TestCase):
             with self.assertRaises(ValueError):self.a.load_wire(root,x)
             (d/'extra.py').unlink();(d/'00000.txt').unlink();(d/'00000.txt').symlink_to('index.json')
             with self.assertRaises(ValueError):self.a.load_wire(root,x)
-    def test_workflow_and_key_pins(self):
+    def test_workflow_and_engine_pins(self):
         here=Path(__file__).resolve().parents[1]
         self.assertEqual(c.sha((here/c.FLOW).read_bytes()),self.a.WORKFLOW)
-        self.assertEqual(c.sha(c.KEY.read_bytes()),c.PIN)
+        self.assertEqual(self.a.WORKFLOW,c.WORKFLOW)
         self.assertEqual(c.sha((here/'relate/requirements.lock').read_bytes()),self.a.ENGINE)
     def test_cas_only(self):
         x=dict(self.x,phase='activate');api=self.a.API(x,'offline');raw=c.enc(dict(repo=c.REPO,release_id=3,asset_id=5,commit=x['build'],sha256=x['graph'],tag='v2.1.0',operation_id=x['operation']))+b'\n'
