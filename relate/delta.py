@@ -71,6 +71,8 @@ CRA_OJ = '52026XC06013'  # same work; do not assume verbatim identity between ed
 # language slot or inferring a CELEX from a publication or filing number.
 CELLAR = 'https://publications.europa.eu/resource/cellar/'
 XHTML = {
+    '32026R1755': ('b8c9e6d4-849c-11f1-bf5e-01aa75ed71a1.0006.03/DOC_1',
+                   '93f8564657516539ac692fb02d3de91b4dfb42958906c4f5909db39fc384f45f'),
     '32002L0058': ('cb5af945-9d9f-40e6-acee-bd0c5bb4ed0a.0004.01/DOC_1',
                    '1b41bc43b88d8e8c2e9ea759e5ba0bad00cad268a5d6ffd1d4cee6fcc262cba8'),
     '32013R0611': ('63a1226b-de5f-11e2-9165-01aa75ed71a1.0006.03/DOC_1',
@@ -290,18 +292,67 @@ def screen_citation(match):
     return ' '
 
 
+# Passive references printed in the two pinned final Commission PDFs. Only
+# screen an exact citation token in a verbatim field of its own edition.
+# Map a PDF line break to one space for comparison only. Never fetch a link.
+_PDF_CITATIONS = {
+    'commission-guidance:C2025-5053-FINAL@final:eng': frozenset((
+        'd8cc996f842038f80a70c9dac49bc0a9c29a4a19ce2645d1e2c189714b38d3e9',  # p. 3
+    )),
+    'commission-guidance:C2025-5052-FINAL@final:eng': frozenset((
+        '1a9f1b8add072a98198b8da0b62eef4518ea49c75b497b2c9e2f1461b5055ce1',  # p. 26
+        '0867681e2f24ab02ccdea8a2049088241082e00ac2f8113386478912ad855c3f',  # p. 42
+        'a05d15f2924441ae7d847eae8741ff2f0cc485692b2f542f078a3300fa882f07',  # p. 43
+        'a6f6e0128fde60084f8e882876e0cb78e1c327e0a3c63a027c99e775ddf2d821',  # p. 47
+        '425dfed4b57cb931cc14a1cbb7bbf93d019e53b028579b4b8c3878abee419d5d',  # p. 52
+        '41867cf57d0104797cb0d8c1f0e3fe27e17b82baad069f94fa40403e3d30e40f',  # p. 82
+        '1232370c1d2cab7948736bec8961995a8ede68c0d797feadd88f8ff05501a376',  # p. 106
+        '0c7e93482bbba96cc1e45ee3948c403dfda86551c39260e55708746d1add42c8',  # p. 108
+        '825de38ba5bb9440278c2fd46fb0f24f06329d80860ac5b6124ffa8275677609',  # p. 108
+        '795d051efc0f0feadde1cb65d31e585df1f4160fcd7746ff341f1a7528673180',  # p. 108
+        '211a65b1d6c0c7edf16469a3bd7875c1b6220fac65a8bdfc9fb5e88444c4ae5e',  # p. 108
+        '2e06cfa0bfda5ae18566a1a4f0ebeaf1900cde3345535160ba2a26937210c960',  # p. 108
+        '135708852e7e7657f482488305c30c0a0af36ca3a3f4e22b7827812d5243f2aa',  # p. 108
+        '6dc91a4d0e05196825f151f46b6d98ee2d08d75adc2b841feda385a81b60c581',  # p. 122
+        'd02f6a625ecf4f0d509d0c356b8e62e16efbea942465d3d4936b59b9e2d3343c',  # p. 131
+        '291500104cbc083b0e17bc621f9cec6c82f97dc7f71fe7f09002e90a7e5ab932',  # p. 131
+        '27b9f7a0f23a02b9bf9da645afaa95b9a525d1451ef4b8742bb34f23d478424c',  # p. 131
+    )),
+}
+_PRINTED_URL = re.compile(r'(?<!\S)https://(?:[^\s]{1,256}[-.][ \n]{1,2})?[^\s]{1,256}(?=\s|$)')
+
+
+def _printed(match, allowed):
+    value = match[0].rstrip('.,;')
+    if sha(' '.join(value.split())) in allowed:
+        return ' '
+    return match[0]
+
+
 def public_json(x, field=None, depth=0, *, change_evidence=False):
+    _printed_pins = ()
+    if depth == 0 and change_evidence and type(x) is dict:
+        key = x.get('document_key')
+        if type(key) is str and key in _PDF_CITATIONS and (
+                x.get('official_url'), x.get('source_sha256')) == FINAL_GUIDANCE[key][:2]:
+            _printed_pins = _PDF_CITATIONS[key]
+    _screen(x, field, depth, change_evidence, _printed_pins)
+
+
+def _screen(x, field, depth, change_evidence, _printed_pins):
     require(depth < 32, 'unsafe nesting')
     if type(x) is dict:
         for k, v in x.items():
             require(type(k) is str, 'JSON keys')
-            public_json(v, k, depth+1, change_evidence=change_evidence)
+            _screen(v, k, depth+1, change_evidence, _printed_pins)
     elif type(x) is list:
         for item in x:
-            public_json(item, None, depth+1, change_evidence=change_evidence)
+            _screen(item, None, depth+1, change_evidence, _printed_pins)
     elif type(x) is str:
         if field not in ('official_url', 'subject'):  # exact allowlist on every permitted occurrence
             if change_evidence and field in VERBATIM:
+                if _printed_pins:
+                    x = _PRINTED_URL.sub(lambda match: _printed(match, _printed_pins), x)
                 x = CITATION_URL.sub(screen_citation, x)  # temporary screening copy; never rewrite the source
             decoded = unicodedata.normalize('NFKC', x)
             for _ in range(5):
