@@ -13,9 +13,6 @@ on:
       ticket:
         type: string
         required: true
-      signature:
-        type: string
-        required: true
 permissions: {}
 concurrency:
   group: akn4eu-publisher
@@ -24,10 +21,9 @@ env:
   PHASE: ${{ inputs.phase }}
   STAGE: ${{ inputs.stage }}
   TICKET: ${{ inputs.ticket }}
-  SIGNATURE: ${{ inputs.signature }}
 jobs:
   observe:
-    if: github.repository == 'bguenther557/eu-law-graph' && github.repository_id == '1312709195' && github.repository_owner_id == '225951116' && github.actor == 'bguenther557' && github.triggering_actor == 'bguenther557' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && contains(fromJSON('["audit","reader"]'),inputs.phase)
+    if: github.repository == 'bguenther557/eu-law-graph' && github.repository_id == '1312709195' && github.event.repository.private == false && github.event_name == 'workflow_dispatch' && github.actor_id == '225951116' && github.repository_owner_id == '225951116' && github.actor == 'bguenther557' && github.triggering_actor == 'bguenther557' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && contains(fromJSON('["audit","reader"]'),inputs.phase)
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:
@@ -40,17 +36,14 @@ jobs:
           # The reader phase also verifies the pointer at the activation parent.
           fetch-depth: 2
           persist-credentials: false
-          sparse-checkout: |
-            relate
-            .github/workflows
-      - name: Authenticate immutable order before loading data
+      - name: Authenticate owner dispatch before loading data
         run: |
           set -euo pipefail
           test "$(git -C source rev-parse HEAD)" = "$GITHUB_SHA"
           python3 -IB source/relate/package_action.py admit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          # The preceding signature check requires this exact 40-hex commit. Never run staged code.
+          # The preceding owner dispatch check requires this exact 40-hex commit. Never run staged code.
           ref: ${{ inputs.stage }}
           path: incoming
           persist-credentials: false
@@ -65,12 +58,12 @@ jobs:
           "$RUNNER_TEMP/engine/bin/python" -Im pip install --retries 10 --timeout 120 --only-binary=:all: --no-deps --require-hashes -r source/relate/requirements.lock
       - name: Verify the sealed graph without a write credential
         run: '"$RUNNER_TEMP/engine/bin/python" -IB source/relate/package_action.py verify'
-      - name: Execute the single signed phase
+      - name: Execute the single authenticated phase
         env:
           PACKAGE_TOKEN: ${{ github.token }}
         run: 'python3 -IB source/relate/package_action.py execute'
   change:
-    if: github.repository == 'bguenther557/eu-law-graph' && github.repository_id == '1312709195' && github.repository_owner_id == '225951116' && github.actor == 'bguenther557' && github.triggering_actor == 'bguenther557' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && contains(fromJSON('["draft","finish","activate"]'),inputs.phase)
+    if: github.repository == 'bguenther557/eu-law-graph' && github.repository_id == '1312709195' && github.event.repository.private == false && github.event_name == 'workflow_dispatch' && github.actor_id == '225951116' && github.repository_owner_id == '225951116' && github.actor == 'bguenther557' && github.triggering_actor == 'bguenther557' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && contains(fromJSON('["draft","finish","activate"]'),inputs.phase)
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     permissions:

@@ -31,22 +31,24 @@ def pointer(raw):
                 sha=hashlib.sha1(b'blob %d\0' % len(raw) + raw).hexdigest())
 
 
-def package(parent, version, build, head):
+def package(parent, version, build, head, *, predecessor=None):
     """Only the public transport bindings matter here, not graph semantics."""
     order = sha(('order ' + version).encode())
     old = json.loads(parent)
     notes = 'Example release · v' + version + '\n'
-    request = dict(run_id=order, version=version, predecessor=old['logical_sha256'],
+    request = dict(run_id=order, version=version, predecessor=predecessor or old['logical_sha256'],
                    parent_manifest_sha256=sha(parent), notes=notes)
+    reports = [dict(reviewer=name, outcome='pass') for name in ('qa-alice', 'qa-bob')]
+    request['qa'] = dict(aggregate=reports)
     op = request['operation_id'] = sha(enc(request))
     logical = sha(('content ' + version).encode())
     binding = dict(operation_id=op, logical_sha256=logical, request_sha256=sha(enc(request)))
-    review = dict(binding, status='pass', qa1='1' * 64, qa2='2' * 64)
+    review = dict(binding, status='pass', qa1=sha(enc(reports[0])), qa2=sha(enc(reports[1])))
     files = {DB: b'synthetic graph\x00' + version.encode(), 'changes.md': notes.encode(),
              'qa.json': enc(binding) + b'\n'}
     assets = {k: dict(size=len(v), sha256=sha(v)) for k, v in files.items()}
     candidate = dict(binding, schema='akn4eu/relate@1', repo=REPO, run_id=order, version=version,
-                     tag='v' + version, commit=build, name=DB, predecessor=old['logical_sha256'],
+                     tag='v' + version, commit=build, name=DB, predecessor=predecessor or old['logical_sha256'],
                      parent_manifest_sha256=sha(parent), assets=assets, **assets[DB],
                      qa_sha256=assets['qa.json']['sha256'])
     raw = enc(candidate) + b'\n'
@@ -54,7 +56,7 @@ def package(parent, version, build, head):
                  parent_manifest_sha256=sha(parent))
     files.update({'candidate.json': raw, 'request.json': enc(request), 'review.json': enc(review),
                   'provenance.json': enc(proof)})
-    ticket = dict(schema='elg/package-dispatch@1', repo=REPO, repo_id=1312709195, order=order,
+    ticket = dict(schema='elg/package-dispatch@2', repo=REPO, repo_id=1312709195, order=order,
                   operation=op, version=version, phase='draft', number=73, build=build, publisher=head,
                   head=head, stage='d' * 40, index='4' * 64, parent=sha(parent), candidate=sha(raw),
                   graph=sha(files[DB]), qa='5' * 64, release_id=0, asset_id=0)
@@ -66,6 +68,7 @@ class Service:
         self.history = [dict(id=i, tag_name='akn-legacy-' + str(i), draft=False, immutable=True)
                         for i in range(1, 201)]
         self.history.append(dict(id=OLD['release_id'], tag_name=OLD['tag'], draft=False, immutable=True))
+        self.stage_base = P
         self.head = dict(sha=P)
         self.old = enc(OLD) + b'\n'
         self.pointers = {P: pointer(self.old)}
@@ -78,8 +81,15 @@ class Service:
         t = self.ticket | updates
         return run(self, t, self.files)
 
+    def stage_commits(self):
+        return [dict(sha=self.ticket['stage'], parents=[dict(sha=self.stage_base)],
+                     author=dict(login='bguenther557', id=225951116),
+                     commit=dict(message='Stage '+self.ticket['order']+' part 1'))]
+
     def get(self, path):
         self.events.append(path)
+        if path == '/commits?sha='+self.ticket['stage']+'&per_page=100':
+            return self.stage_commits()
         if path.startswith(PAGE):
             start = (int(path[len(PAGE):]) - 1) * 100
             rows = self.history + ([self.release] if self.release else [])
@@ -89,7 +99,10 @@ class Service:
         if path == '/commits/main':
             return deepcopy(self.head)
         if path.startswith('/contents/current.json?ref='):
-            return deepcopy(self.pointers.get(path.split('=')[1]))
+            oid = path.split('=')[1]
+            if oid == B and oid not in self.pointers:
+                return pointer(self.old)
+            return deepcopy(self.pointers.get(oid))
         if self.release and path == '/releases/' + str(self.release['id']):
             return deepcopy(self.release)
         raise AssertionError('unexpected path: ' + path)
@@ -169,6 +182,7 @@ class Transitions(unittest.TestCase):
                 del prior['version']
                 raw = enc(prior) + b'\n'
                 api.history[-1].update(tag_name=prior['tag'], assets=rows)
+                api.old = raw
                 api.pointers[P] = pointer(raw)
                 api.ticket, api.files = package(raw, '12.4.0', B, P)
                 if len(rows) == 1 and rows[0] is asset:
@@ -467,14 +481,11 @@ class Transitions(unittest.TestCase):
             with self.subTest(fault=fault):
                 api = Service()
                 raw = enc(OLD | fault) + b'\n'
+                api.old = raw
                 api.pointers[P] = pointer(raw)
-                candidate = json.loads(api.files['candidate.json'])
-                proof = json.loads(api.files['provenance.json'])
-                candidate['parent_manifest_sha256'] = proof['parent_manifest_sha256'] = api.ticket['parent'] = sha(raw)
-                api.files['candidate.json'] = enc(candidate) + b'\n'
-                proof['candidate_sha256'] = api.ticket['candidate'] = sha(api.files['candidate.json'])
-                api.files['provenance.json'] = enc(proof)
+                api.ticket, api.files = package(raw, '12.4.0', B, P, predecessor=OLD['logical_sha256'])
                 self.reject(api)
+                self.assertIn('/contents/current.json?ref='+P, api.events)
         for change in [dict(id=303), dict(immutable=False), dict(draft=True)]:
             api = Service()
             api.history[-1].update(change)
@@ -519,6 +530,8 @@ class Transitions(unittest.TestCase):
     def test_seal_and_dispatch_must_describe_the_same_order_before_reads(self):
         for field, value in [('order', '7' * 64), ('operation', '7' * 64), ('version', '12.5.0'),
                              ('repo', 'other/graph'), ('repo_id', 1312709195.0), ('schema', 'old'),
+                             ('schema', 'elg/package-dispatch@1'), ('qa', None), ('index', 'short'),
+                             ('stage', B), ('number', True), ('signature', 'not an input'),
                              ('parent', '7' * 64), ('graph', '7' * 64), ('candidate', '7' * 64),
                              ('build', P), ('head', B), ('publisher', B), ('phase', 'replay'),
                              ('release_id', False), ('asset_id', 0.0), ('release_id', 202), ('asset_id', 502)]:
@@ -552,6 +565,41 @@ class Transitions(unittest.TestCase):
                 self.reject(api)
                 self.assertFalse(api.events)
 
+    def test_ordered_stage_chain_must_start_at_activation_base(self):
+        class Multiple(Service):
+            def stage_commits(self):
+                first, = super().stage_commits()
+                first['sha'] = '8'*40
+                second = dict(first, sha=self.ticket['stage'], parents=[dict(sha=first['sha'])],
+                              commit=dict(message='Stage '+self.ticket['order']+' part 2'))
+                if fault == 'foreign': first['author']['id'] = 1
+                if fault == 'wrong base': first['parents'][0]['sha'] = B
+                if fault == 'skipped': second['commit']['message'] = 'Stage '+self.ticket['order']+' part 3'
+                if fault == 'merge': second['parents'].append(dict(sha=B))
+                if fault == 'link': second['parents'][0]['sha'] = B
+                if fault == 'foreign order': first['commit']['message'] = 'Stage '+'7'*64+' part 1'
+                return [second] if fault == 'short' else [second, first]
+        for fault in ('foreign', 'wrong base', 'skipped', 'merge', 'link', 'foreign order', 'short', None):
+            with self.subTest(fault=fault):
+                api = Multiple()
+                if fault:
+                    self.reject(api)
+                else:
+                    self.assertEqual(api.run()['release_id'], 202)
+
+    def test_build_and_activation_must_share_predecessor_bytes(self):
+        api = Service()
+        api.pointers[B] = pointer(api.old+b' ')
+        self.reject(api)
+        self.assertIn('/contents/current.json?ref='+B, api.events)
+
+    def test_distinct_hashes_not_linked_to_the_aggregate_are_not_reviews(self):
+        api = Service()
+        r = json.loads(api.files['review.json'])
+        api.files['review.json'] = enc(dict(r, qa1=r['qa2'], qa2=r['qa1']))
+        self.reject(api)
+        self.assertFalse(api.events)
+
     def test_only_activation_moves_pointer_reader_is_bound_to_child_then_next_order(self):
         api = Service()
         for version, parent, commit in [('12.4.0', P, C), ('12.4.1', C, 'e' * 40)]:
@@ -578,6 +626,7 @@ class Transitions(unittest.TestCase):
                 if commit == C:
                     api.history.append(api.release)
                     api.release = None
+                    api.stage_base = C
                     api.ticket, api.files = package(manifest, '12.4.1', C, C)
                     api.ticket['number'] = 78
 

@@ -9,7 +9,7 @@ import json
 import re
 import time
 
-REPO = 'bguenther557/eu-law-graph'
+from package_contract import OWNER, UID, REPO, validate, review_binding
 DB, MANIFEST = 'eu-law-graph.rl', 'manifest.json'
 ORDER = (DB, 'qa.json', 'changes.md', MANIFEST)
 WIRE = {*ORDER[:3], 'candidate.json', 'review.json', 'request.json', 'provenance.json'}
@@ -67,6 +67,32 @@ def _parent(tip):
     _need(type(parents) is list and len(parents) == 1 and type(parents[0]) is dict
           and _oid(parents[0].get('sha')) and parents[0]['sha'] != tip['sha'], 'not a direct child')
     return parents[0]['sha']
+
+
+def _stage_origin(api, ticket, parent):
+    # The reader's publisher is already the new tip. The order's original
+    # control branch still commits to the authorized *old* tip, not just its
+    # pointer bytes. The bounded wire format fits in <100 stage commits.
+    tip = ticket['stage']
+    rows = api.get('/commits?sha='+tip+'&per_page=100')
+    _need(type(rows) is list and 0 < len(rows) <= 100, 'stage history unavailable')
+    expected = None
+    seen = set()
+    for row in rows:
+        _need(type(row) is dict and row.get('sha') == tip and tip not in seen, 'stage chain')
+        seen.add(tip)
+        actor = row.get('author') or {}
+        message = (row.get('commit') or {}).get('message', '').rstrip('\n')
+        part = re.fullmatch('Stage '+ticket['order']+r' part ([1-9][0-9]?)', message)
+        _need(part and actor.get('login') == OWNER and _id(actor) == UID, 'stage origin')
+        number = int(part[1])
+        _need(expected is None or expected == number, 'stage order')
+        tip = _parent(row)
+        if number == 1:
+            _need(tip == parent and tip not in seen, 'stage base moved')
+            return
+        expected = number - 1
+    raise ValueError('incomplete stage chain')
 
 
 def _activation(api, commit, parent, manifest):
@@ -145,13 +171,7 @@ def _spec(raw):
 def _bind(ticket, files):
     # Verify the handoff between the two upstream verifiers. Do not equate
     # ticket.qa (an attestation) with the hash of the public qa.json file.
-    _need(ticket.get('schema') == 'elg/package-dispatch@1' and ticket.get('repo') == REPO
-          and type(ticket.get('repo_id')) is int and ticket['repo_id'] == 1312709195
-          and _oid(ticket.get('head')) and ticket['head'] == ticket.get('publisher')
-          and _oid(ticket.get('build')) and type(ticket.get('version')) is str
-          and re.fullmatch(r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}', ticket['version'])
-          and all(_digest(ticket.get(k)) for k in ('order', 'operation', 'parent'))
-          and ticket['order'] != ticket['operation'], 'wrong dispatch binding')
+    validate(ticket)
     _need(type(files) is dict and files.keys() == WIRE
           and all(type(v) is bytes and v for v in files.values()), 'invalid package')
     c = _object(files['candidate.json'], b'\n')
@@ -177,6 +197,13 @@ def _bind(ticket, files):
           'provenance mismatch')
     _need(_digest(review.get('qa1')) and _digest(review.get('qa2')) and review['qa1'] != review['qa2']
           and review == dict(binding, status='pass', qa1=review['qa1'], qa2=review['qa2']), 'review mismatch')
+    request = _object(files['request.json'])
+    _need(request.get('run_id') == ticket['order'] and request.get('version') == ticket['version']
+          and request.get('parent_manifest_sha256') == ticket['parent']
+          and request.get('predecessor') == c['predecessor']
+          and request.get('operation_id') == ticket['operation']
+          == _sha(_enc({k:v for k,v in request.items() if k != 'operation_id'})), 'request mismatch')
+    review_binding(request, review)
     return c, review, payload, specs
 
 
@@ -236,8 +263,11 @@ def run(api, ticket: dict, files: dict[str, bytes]) -> dict:
     # The reader is dispatched at the new head. The parent field of its ticket
     # pins the old pointer bytes, not a commit; inspect the actual sole parent.
     parent = _parent(tip) if phase == 'reader' else head
+    _stage_origin(api, ticket, parent)
     raw, _ = _pointer(api, parent)
     _need(_sha(raw) == ticket['parent'] == c.get('parent_manifest_sha256'), 'wrong predecessor')
+    if build != parent:
+        _need(_pointer(api, build)[0] == raw, 'build predecessor changed')
     prior = _object(raw, b'\n')
     _need(prior.get('repo') == REPO and _oid(prior.get('commit'))
           and type(prior.get('tag')) is str and prior['tag'] and prior['tag'] != tag
@@ -284,7 +314,7 @@ def run(api, ticket: dict, files: dict[str, bytes]) -> dict:
     ids = _detail(api.get(path), rid, target, specs, draft)
     _need(listed.items() <= ids.items() and prior['asset_id'] not in ids.values(), 'asset identity mismatch')
     if draft:
-        # The signed finish phase starts with exactly the receipted database.
+        # The authenticated finish phase starts with exactly the receipted database.
         _need(ids == ({} if fresh else {DB: graph}), 'unexpected draft inventory')
     else:
         _need(ids[DB] == graph, 'wrong graph ID')
