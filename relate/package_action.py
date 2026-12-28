@@ -1,4 +1,4 @@
-"""One signed phase. Only data is read from the staging branch; never build here."""
+"""One owner-dispatched phase. Only data is read from the staging branch; never build here."""
 import base64, errno, http.client, json, os, re, socket, subprocess, sys, time
 from pathlib import Path
 from urllib import request, error, parse
@@ -6,9 +6,8 @@ from urllib import request, error, parse
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))
 import elg_bundle
-from package_contract import REPO,RID,FLOW,DB,SENDS,admit,enc,sha,strict
+from package_contract import REPO,RID,FLOW,DB,SENDS,WORKFLOW,OWNER,UID,admit,enc,sha,strict
 ROOT='https://api.github.com/repos/'+REPO
-WORKFLOW='d6b188128431d0ee4342ac298e6dd8d4bb9af5893cfe15b6b92cf3b9d538a9ff'
 ENGINE='679262784bb394efd8f9a8239d8d2ac93d81556c515d740b3a6948191c1386bb'
 
 def require(ok):
@@ -100,12 +99,16 @@ class API:
             if self.rid:
                 state=self.get('/releases/'+str(self.rid))
                 require(writer._detail(state,self.rid,self._draft_target,self._draft_specs,True)==self.bound)
-        r=self.get('');require(r['full_name']==REPO and r['id']==RID and r['owner']['id']==225951116 and r['private'] is False)
+        r=self.get('')
+        require(r['full_name']==REPO==self.x['repo'] and type(r['id']) is int and r['id']==RID==self.x['repo_id']
+                and r['owner']['login']==OWNER and type(r['owner']['id']) is int and r['owner']['id']==UID
+                and r['default_branch']=='main' and r['private'] is False)
         require(self.get('/commits/main')['sha']==self.x['head'])
         branch=self.get('/branches/akn-stage%2F'+self.x['order'])
-        require(branch and branch.get('protected') is True)
+        require(branch and branch.get('protected') is True and branch['name']=='akn-stage/'+self.x['order'])
+        if branch['commit']['sha']!=self.x['stage']:raise Veto('control branch changed')
         ref=self.get('/git/ref/heads/akn-stage/'+self.x['order'])
-        require(ref and ref['object']['type']=='commit')
+        require(ref and ref['ref']=='refs/heads/'+branch['name'] and ref['object']['type']=='commit')
         if ref['object']['sha']!=self.x['stage']:raise Veto('control branch changed')
     def _send(self,req):
         with self.opener.open(req,timeout=45) as res:
@@ -237,8 +240,6 @@ def main(mode):
     require(not receipt.is_symlink() and receipt.read_bytes()==expected)
     import package_writer
     api=API(x,os.environ.pop('PACKAGE_TOKEN'));api.bind_draft(files);api.check()
-    original=api.get('/contents/current.json?ref='+x['build'])
-    require(original['type']=='file' and original['path']=='current.json' and base64.b64decode(original['content'])==parent)
     result=package_writer.run(api,x,files)
     require(set(result)=={'release_id','graph_id','commit','manifest_sha256'})
     require(sorted(api.sent)==sorted(SENDS[phase]))
