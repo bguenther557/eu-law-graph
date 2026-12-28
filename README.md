@@ -12,6 +12,39 @@ The deciding question is who the rule directly governs and in what capacity. A r
 
 This is a research boundary, not a conclusion about legal applicability. Original text, citations, historical versions and verified links remain intact, including references to instruments outside the selection.
 
+### Legislation covered
+
+The following acts are in [v1.1.0](https://github.com/bguenther557/eu-law-graph/releases/tag/v1.1.0). Each act appears once, even if the graph contains more than one version or mapping. A citation alone does not count as coverage.
+
+**Data protection**
+
+- Regulation (EU) 2016/679 — General Data Protection Regulation (GDPR)
+
+**Artificial intelligence**
+
+- Regulation (EU) 2024/1689 — Artificial Intelligence Act (AI Act)
+- Regulation (EU) 2026/1744 — Digital Omnibus on AI
+
+**Cybersecurity and product security**
+
+- Directive (EU) 2022/2555 — NIS 2 Directive (NIS2)
+- Commission Implementing Regulation (EU) 2024/2690 — NIS2 cybersecurity risk management and significant incident criteria for specified providers
+- Regulation (EU) 2024/2847 — Cyber Resilience Act (CRA)
+- Commission Implementing Regulation (EU) 2025/2392 — CRA categories of important and critical products with digital elements
+- Commission Delegated Regulation (EU) 2026/881 — CRA grounds for delaying the dissemination of notifications
+
+**Digital operational resilience in finance**
+
+- Regulation (EU) 2022/2554 — Digital Operational Resilience Act (DORA)
+- Commission Delegated Regulation (EU) 2024/1772 — DORA incident and cyber threat classification and materiality thresholds
+- Commission Delegated Regulation (EU) 2024/1774 — DORA ICT risk management tools and simplified framework
+- Commission Delegated Regulation (EU) 2025/301 — DORA reporting deadlines and content for major ICT-related incidents, and voluntary notifications of significant cyber threats
+- Commission Implementing Regulation (EU) 2025/302 — DORA forms, templates and procedures for incident reporting and cyber threat notifications
+
+**Checking another release.** Use the [reader’s `coverage` query](./relate/READER.md) on the file selected by `current.json`. For example, Commission Implementing Regulation (EU) 2026/1755 — certain Commission proceedings under the AI Act — is not in v1.1.0. In a later release, look for `celex:32026R1755@oj:eng` in `expressions` before treating it as covered.
+
+Commission guidance and judgments are separate from legislation. The reader lists guidance among the expressions and reports judicial decisions separately.
+
 ## Which file is current?
 
 **Only [current.json](./current.json) at a pinned `main` commit selects the operative graph.** Download the `.rl` file identified by its `name` field from that exact release. Never select by date, by filename alone or by the GitHub “latest” shortcut. Each release includes `manifest.json`, `qa.json` and `changes.md`. The release manifest identifies the graph asset, byte length, SHA-256, logical graph digest, build commit, predecessor and reviewed operation. The Git source archive alone does not include that binary.
