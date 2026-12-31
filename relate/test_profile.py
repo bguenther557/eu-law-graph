@@ -81,7 +81,12 @@ class Guidance(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'source_sha256'):
                     source(r, r['official_url'], 'a'*64)
                     validate(r)
-        for bad in (key.replace('FINAL', 'DRAFT'), key.replace('5053', '9999'),
+        # A new final identifier is valid syntax, not authority to reuse a registered file.
+        new = key.replace('5053', '9999')
+        self.assertEqual(d.expression(new), (None, 'en'))
+        with self.assertRaises(ValueError):
+            validate(final(new))
+        for bad in (key.replace('FINAL', 'DRAFT'), key.replace('5053', '09999'),
                     key.replace('eng', 'deu'), key.replace('final:', 'oj:')):
             with self.assertRaisesRegex(ValueError, 'expression'):
                 d.expression(bad)

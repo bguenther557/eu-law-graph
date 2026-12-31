@@ -40,11 +40,24 @@ def validate(request, predecessor, registry, known_units, *, existing_judgments=
 
 def _validate(r, predecessor, registry, known, existing_judgments):
     fields(r, 'schema operation_id predecessor document_key source_sha256 official_url publication qa instrument cross', 'request')
+    require(r['operation_id'] == digest(r, 'operation_id'), 'operation_id')
+    _content(r, predecessor, registry, known, existing_judgments, draft=False)
+    verify_qa(r)
+
+
+def _draft(r, predecessor, registry, known):
+    """No operation, submitted reports, QA lineage or pre-accepted cross reviews."""
+    fields(r, 'schema predecessor document_key source_sha256 official_url publication qa instrument cross', 'draft')
+    fields(r['qa'], 'author', 'draft author')
+    require(re.fullmatch('[a-z][a-z0-9-]{1,63}', r['qa']['author']), 'draft author')
+    _content(r, predecessor, registry, known, (), draft=True)
+
+
+def _content(r, predecessor, registry, known, existing_judgments, *, draft):
     require(r['schema'] == 'akn4eu/change@1', 'schema')
     check_sha(predecessor, 'predecessor')
     require(r['predecessor'] == predecessor, 'stale predecessor')
     check_sha(r['source_sha256'], 'source_sha256')
-    require(r['operation_id'] == digest(r, 'operation_id'), 'operation_id')
     key = r['document_key']
     require(type(registry) is list and registry and len(set(registry)) == len(registry), 'registry')
     require(key not in registry, 'already registered')
@@ -52,11 +65,10 @@ def _validate(r, predecessor, registry, known, existing_judgments):
     require(not any(k.startswith(key + '/') for k in known), 'unit namespace collision')
     first_admission_sources(r)
     release(r, registry, known)
-    nodes = inventory(r)
+    nodes = inventory(r, draft=draft)
     new_judgments(r['instrument']['case_law'], known, existing_judgments)
     native_edges(r['instrument'], nodes)
-    cross_edges(r, registry, known, nodes)
-    verify_qa(r)
+    cross_edges(r, registry, known, nodes, draft=draft)
 
 
 LANGUAGES = dict(zip(
@@ -117,6 +129,13 @@ FINAL_GUIDANCE = {
 }
 
 
+_COMMISSION = re.compile(r'commission-guidance:C((?:19[6-9]|20[0-9])[0-9])-([1-9][0-9]{0,5})-FINAL@final:eng')
+
+
+def commission(key):
+    return type(key) is str and key != LEGACY_GUIDE and _COMMISSION.fullmatch(key) is not None
+
+
 def pdf_key(key):
     """Reserved issuer-PDF namespace, including unsupported spellings. Never normalize a key."""
     return type(key) is str and ('-guidance:' in key.casefold()
@@ -124,9 +143,20 @@ def pdf_key(key):
 
 
 def bind_pdf_digest(key, h):
+    if h == NIS_HASH:
+        require(key == f'celex:{NIS_NOTICE}@oj:eng', 'source_sha256: corrigendum is not an original')
+    for code, (_, pin) in XHTML.items():
+        if h == pin:
+            require(key == f'celex:{code}@oj:eng', 'source_sha256: registered XHTML pin mismatch')
+    if key == 'celex:32026R1755@oj:eng':
+        require(h == XHTML['32026R1755'][1], 'source_sha256: official XHTML')
     # Reverse check prevents moving pinned bytes under a CELEX or a sibling work.
     if not pdf_key(key) and not any(h == pin[1] for pin in FINAL_GUIDANCE.values()):
         return False
+    if commission(key) and key not in FINAL_GUIDANCE:
+        check_sha(h, 'source_sha256: final PDF')
+        require(all(h != pin[1] for pin in FINAL_GUIDANCE.values()), 'misassigned final PDF digest')
+        return True
     require(type(key) is str and key in FINAL_GUIDANCE, 'unregistered final PDF expression')
     require(h == FINAL_GUIDANCE[key][1], 'source_sha256: final PDF')
     return True
@@ -134,8 +164,15 @@ def bind_pdf_digest(key, h):
 
 def bind_pdf_source(key, url, h):
     if bind_pdf_digest(key, h):
-        require(url == FINAL_GUIDANCE[key][0], 'official_url: final PDF')
+        official(key, url)
         return True
+    require(not (type(url) is str and url.startswith(NEWSROOM)), 'official_url: displaced Commission PDF')
+    if url == NIS_URL or h == NIS_HASH:
+        require((key, url, h) == (f'celex:{NIS_NOTICE}@oj:eng', NIS_URL, NIS_HASH), 'corrigendum binding')
+    for code, (suffix, pin) in XHTML.items():
+        if url == CELLAR + suffix or h == pin:
+            require((key, url, h) == (f'celex:{code}@oj:eng', CELLAR + suffix, pin),
+                    'source_sha256: official XHTML')
     require(not any(url == pin[0] for pin in FINAL_GUIDANCE.values()), 'misassigned final PDF URL')
     return False
 
@@ -167,6 +204,49 @@ def bind_pdf_metadata(key, meta):
             and rows[0].get('id') == 'official' and rows[0].get('provider') == provider
             and rows[0].get('official_url') == url and rows[0].get('source_sha256') == h,
             'final PDF source attribution')
+    # Historical HOLD/discovery envelopes lack publication and verification entirely.
+    # A full issuer record must distinguish unknown publication from a missing field.
+    if 'publication_date' in meta or 'verified_on' in rows[0] or 'notice' in rows[0]:
+        require('publication_date' in meta and 'verified_on' in rows[0], 'final PDF dates')
+        published = _published(meta)
+        verified = date(rows[0]['verified_on'])
+        require(date(day) <= verified and (published is None or date(day) <= published <= verified),
+                'final PDF dates')
+
+
+_CELLAR_ITEM = re.compile(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.(?!0000)[0-9]{4}\.(?!00)[0-9]{2}/DOC_1')
+
+
+def _oj_media(key, url):
+    """Return the required new-edition profile; an opaque CELLAR slot is not a language."""
+    if type(url) is not str:
+        return None
+    if url.startswith(CELLAR):
+        if any(url == CELLAR + p[0] for p in XHTML.values()):
+            return None
+        item = url[len(CELLAR):]
+        registered = [p[0] for p in XHTML.values()] + [NIS_URL[len(CELLAR):]]
+        require(_CELLAR_ITEM.fullmatch(item) and item[:36].replace('-', '') != '0' * 32
+                and all(item[:36] != other[:36] for other in registered),
+                'official_url: reserved or malformed CELLAR item')
+        media = 'application/xhtml+xml'
+    elif '/TXT/PDF/' in url:
+        media = 'application/pdf'
+    else:
+        return None
+    code, lang = expression(key)
+    require(code and lang == 'en' and code not in XHTML and key.endswith('@oj:eng')
+            and '(' not in code and int(code[1:5]) >= 2023, 'official_url: unsupported OJ edition')
+    return media
+
+
+def _act_edition(key, meta):
+    if key == 'celex:32026R1755@oj:eng':
+        require(type(meta) is dict and meta.get('document_key') == key and meta.get('celex') == '32026R1755'
+                and meta.get('akn4eu_root_element') == 'act' and meta.get('akn4eu_frbr_language') == 'en'
+                and meta.get('akn4eu_frbrprescriptive') is True
+                and (meta.get('akn4eu_document_name'), meta.get('document_date'), meta.get('publication_date'))
+                == ('REG_IMPL', '2026-07-20', '2026-07-21'), 'implementing act edition')
 
 
 def bind_pdf_member(c):
@@ -178,10 +258,27 @@ def bind_pdf_member(c):
     if not bind_pdf_source(key, c.get('official_url'), h):
         require(not (type(meta) is dict and pdf_key(meta.get('document_key'))) and
                 not (type(pub) is dict and pdf_key(pub.get('document_key'))), 'displaced final PDF metadata')
-        return False
-    bind_pdf_metadata(key, meta)
+        media = _oj_media(key, c.get('official_url'))
+        if key == 'celex:32026R1755@oj:eng':
+            _act_edition(key, meta)
+            validate_attributions(c)
+        elif media is None:
+            if type(meta) is dict and type(meta.get('source_attributions')) is dict:
+                rows = meta['source_attributions'].get('records')
+                require(type(rows) is list and all(type(s) is dict and 'manifestation' not in s for s in rows),
+                        'displaced manifestation')
+            return False
+        else:
+            _bind_manifestation(c, media)
+    elif key in FINAL_GUIDANCE:
+        bind_pdf_metadata(key, meta)
+    else:
+        _bind_manifestation(c, 'application/pdf')
     require(type(pub) is dict and pub.get('document_key') == key and pub.get('source_sha256') == h,
             'final PDF publication binding')
+    if key not in FINAL_GUIDANCE or inst.get('schema') == 'akn4eu/legal-mapping@1.0.0':
+        _release_flags(c)
+        public_json(c, change_evidence=True)
     return True
 
 
@@ -190,7 +287,7 @@ def bind_pdf_order(q):
     changes = q.get('changes', [])
     issues = q.get('issues', {})
     require(type(changes) is list and type(issues) is dict, 'invalid PDF order')
-    selected = set()
+    selected, urls, hashes = set(), set(), set()
     for c in changes:
         if not bind_pdf_member(c):
             continue
@@ -199,8 +296,11 @@ def bind_pdf_order(q):
                 and c.get('operation_id') == digest(c, 'operation_id'), 'final PDF member commitment')
         require(key not in selected and type(issues.get(key)) is int and issues[key] > 0,
                 'duplicate or unbound final PDF')
+        require(c['official_url'] not in urls and c['source_sha256'] not in hashes, 'aliased edition')
+        urls.add(c['official_url'])
+        hashes.add(c['source_sha256'])
         selected.add(key)
-    require(selected == {k for k in issues if pdf_key(k)}, 'unmatched final PDF issue')
+    require({k for k in selected if pdf_key(k)} == {k for k in issues if pdf_key(k)}, 'unmatched final PDF issue')
     if selected:
         revisions = q.get('revisions')
         require(type(revisions) is list and all(type(row) is dict and not pdf_key(row.get('issue_key'))
@@ -224,7 +324,7 @@ def date(value):
 
 
 def expression(key):
-    if key in FINAL_GUIDANCE:
+    if key in FINAL_GUIDANCE or commission(key):
         return None, 'en'
     result = DOCUMENT.fullmatch(key)
     require(result, 'expression')
@@ -246,9 +346,15 @@ def expression(key):
 def official(key, url):
     celex, lang = expression(key)
     if key in FINAL_GUIDANCE:
-        require(url == FINAL_GUIDANCE[key][0], 'official_url')
+        require(url == FINAL_GUIDANCE[key][0], 'official_url: final PDF')
+        return
+    if commission(key):
+        require(type(url) is str and re.fullmatch(re.escape(NEWSROOM) + r'[1-9][0-9]{0,9}', url)
+                and all(url != pin[0] for pin in FINAL_GUIDANCE.values()), 'official_url: final PDF')
         return
     if lang == 'en' and celex in XHTML and url == CELLAR + XHTML[celex][0]:
+        return
+    if _oj_media(key, url) == 'application/xhtml+xml':
         return
     base = 'https://eur-lex.europa.eu/legal-content/' + lang.upper() + '/TXT/'
     require(url in [base + fmt + '?uri=CELEX:' + celex for fmt in ('', 'PDF/', 'HTML/')], 'official_url')
@@ -329,28 +435,101 @@ def _printed(match, allowed):
     return match[0]
 
 
+# Closed routes only. A host suffix, open URL prefix or percent-decoded path is never authority.
+_SLUG = r'(?=[a-z0-9-]{1,96}(?:_en)?(?:[)\]>\"\'’”.,;:\s]|$))[a-z0-9]+(?:-[a-z0-9]+)*'
+_OFFICIAL_REFERENCE = re.compile(
+    r"(?:^|(?<=[\s(\[<\"'‘“]))https://(?:"
+    r'ec\.europa\.eu/newsroom/dae/redirection/document/[1-9][0-9]{0,9}'
+    r'|eur-lex\.europa\.eu/eli/(?:reg|dir|dec|reg_impl|reg_del|dir_impl|dir_del|dec_impl|dec_del|C)'
+    r'/[0-9]{4}/[1-9][0-9]{0,5}/oj/eng'
+    r'|digital-strategy\.ec\.europa\.eu/en/library/' + _SLUG +
+    r'|commission\.europa\.eu/publications/' + _SLUG + r'_en'
+    r'|www\.enisa\.europa\.eu/publications/' + _SLUG +
+    r")(?![\w/])(?=[)\]>\"'’”]*[.,;:]?(?:\s|$))")
+
+
+def _screen_reference(match):
+    # Do not let an otherwise eligible slug hide a sensitive token.
+    require(not PRIVATE.search(match[0].split('/', 3)[-1]), 'private or unsafe citation')
+    return ' '
+
+
+def _reference_fields(change):
+    """Only a bound source node or a literal slice of that node, including exact mirrors."""
+    key, url = change.get('document_key'), change.get('official_url')
+    if change.get('schema') != 'akn4eu/change@1' or type(key) is not str:
+        return ()
+    media = ('application/pdf' if commission(key) and key not in FINAL_GUIDANCE else _oj_media(key, url))
+    if not media:
+        return ()
+    _bind_manifestation(change, media)
+    inst, places, texts = change['instrument'], set(), {}
+    nodes = inst['nodes'] + inst['headings']
+    for node in nodes:
+        ref, text = node['canonical_ref'], node['text']
+        if ref.startswith(key + '/') and 'https://' in text and node['text_sha256'] == sha(text):
+            texts[ref] = text
+            places.add((id(node), 'text'))
+    if not texts:
+        return ()
+
+    def admit(anchor, field):
+        ref, quote = anchor['canonical_ref'], anchor[field]
+        if ref not in texts or 'https://' not in quote:
+            return False
+        text = texts[ref]
+        if field == 'quote':
+            require(anchor['document_key'] == key and anchor['node_text_sha256'] == sha(text), 'citation owner')
+        check_quote(anchor, quote, text)
+        places.add((id(anchor), field))
+        return True
+
+    edges = list(inst['canonical_edges'])
+    for node in nodes + inst['case_law']:
+        for name in ('outbound_relations', 'inbound_relations'):
+            edges.extend(node.get(name, []))
+    for edge in edges:
+        for anchor in edge['evidence_anchors']:
+            if admit(anchor, 'quote_verbatim'):
+                side = anchor['role']
+                require(side in ('source', 'target') and edge[side+'_canonical_ref'] == anchor['canonical_ref']
+                        and edge[side+'_quote'] == anchor['quote_verbatim'], 'citation mirror')
+                places.add((id(edge), side+'_quote'))
+    for group in ('edges', 'unresolved', 'rejected'):
+        for edge in change['cross'][group]:
+            for anchor in edge['evidence']:
+                admit(anchor, 'quote')
+    return places
+
+
 def public_json(x, field=None, depth=0, *, change_evidence=False):
-    _printed_pins = ()
+    _printed_pins, contextual = (), ()
     if depth == 0 and change_evidence and type(x) is dict:
         key = x.get('document_key')
+        try:
+            contextual = _reference_fields(x)
+        except (KeyError, TypeError, IndexError, AttributeError) as exc:
+            raise ValueError('malformed citation context') from exc
         if type(key) is str and key in _PDF_CITATIONS and (
                 x.get('official_url'), x.get('source_sha256')) == FINAL_GUIDANCE[key][:2]:
             _printed_pins = _PDF_CITATIONS[key]
-    _screen(x, field, depth, change_evidence, _printed_pins)
+    _screen(x, field, depth, change_evidence, _printed_pins, contextual)
 
 
-def _screen(x, field, depth, change_evidence, _printed_pins):
+def _screen(x, field, depth, change_evidence, _printed_pins, contextual, owner=None):
     require(depth < 32, 'unsafe nesting')
     if type(x) is dict:
         for k, v in x.items():
             require(type(k) is str, 'JSON keys')
-            _screen(v, k, depth+1, change_evidence, _printed_pins)
+            _screen(v, k, depth+1, change_evidence, _printed_pins, contextual, id(x))
     elif type(x) is list:
         for item in x:
-            _screen(item, None, depth+1, change_evidence, _printed_pins)
+            _screen(item, None, depth+1, change_evidence, _printed_pins, contextual)
     elif type(x) is str:
         if field not in ('official_url', 'subject'):  # exact allowlist on every permitted occurrence
             if change_evidence and field in VERBATIM:
+                if (owner, field) in contextual:
+                    x = _OFFICIAL_REFERENCE.sub(_screen_reference, x)
                 if _printed_pins:
                     x = _PRINTED_URL.sub(lambda match: _printed(match, _printed_pins), x)
                 x = CITATION_URL.sub(screen_citation, x)  # temporary screening copy; never rewrite the source
@@ -369,18 +548,22 @@ def _screen(x, field, depth, change_evidence, _printed_pins):
         require(x is None or type(x) in (bool, int), 'unsafe JSON type')
 
 
+def _release_flags(r):
+    flags = 'public rights_cleared privacy_checked official_verified'
+    grant = r.get('publication')
+    fields(grant, flags + ' source_sha256 document_key', 'publication')
+    require(all(grant[k] is True for k in flags.split()) and grant['document_key'] == r['document_key'] and
+            grant['source_sha256'] == r['source_sha256'], 'publication')
+
+
 def release(r, registry, known):
     key = r['document_key']
-    celex, _ = expression(key)
     official(key, r['official_url'])
     bind_pdf_source(key, r['official_url'], r['source_sha256'])
-    if r['official_url'].startswith(CELLAR):
-        require(r['source_sha256'] == XHTML[celex][1], 'source_sha256: official XHTML')
-    flags = 'public rights_cleared privacy_checked official_verified'
-    grant = r['publication']
-    fields(grant, flags + ' source_sha256 document_key', 'publication')
-    require(all(grant[k] is True for k in flags.split()) and grant['document_key'] == key and
-            grant['source_sha256'] == r['source_sha256'], 'publication')
+    media = _oj_media(key, r['official_url'])
+    if media:
+        _bind_manifestation(r, media)
+    _release_flags(r)
     require(not (LEGACY_GUIDE in registry and work(key) == CRA_OJ), 'already registered: guidance work')
     for old in registry:
         if old != LEGACY_GUIDE:
@@ -517,23 +700,94 @@ def prepare_nis_first_reading(source, oj_bytes, notice_bytes, verified_on):
     return result
 
 
+def manifestation_identity(meta, src, witness):
+    """Commit the public edition to the private records without disclosing them."""
+    identity = {k:meta[k] for k in ('document_key', 'celex', 'document', 'document_date', 'publication_date',
+                'akn4eu_frbr_language', 'akn4eu_document_name', 'akn4eu_root_element', 'akn4eu_frbrprescriptive')}
+    return digest([identity, {k:v for k,v in src.items() if k != 'manifestation'},
+                   {k:v for k,v in witness.items() if k != 'identity_sha256'}])
+
+
+def _bind_manifestation(r, media):
+    # Also executed by the isolated publisher. No private imports or state.
+    try:
+        key = r['document_key']
+        code, lang = expression(key)
+        official(key, r['official_url'])
+        meta = r['instrument']['metadata']
+        ledger = meta['source_attributions']
+        fields(ledger, 'schema records', 'manifestation ledger')
+        require(ledger['schema'] == 'eu-legal-to-json/source-attribution@1.0'
+                and len(array(ledger['records'], 'manifestation')) == 1, 'manifestation ledger')
+        src = ledger['records'][0]
+        fields(src, 'id provider official_url source_sha256 verified_on notice manifestation', 'official source')
+        require(meta['document_key'] == key and meta['celex'] == code and lang == meta['akn4eu_frbr_language'] == 'en'
+                and src['id'] == 'official' and src['provider'] == 'European Union'
+                and src['official_url'] == r['official_url'] and src['source_sha256'] == r['source_sha256'],
+                'manifestation identity')
+        adopted, published, verified = date(meta['document_date']), _published(meta), date(src['verified_on'])
+        require(adopted <= verified and (published is None or adopted <= published <= verified),
+                'manifestation dates')
+        prose(meta['document'], 'document')
+        prose(src['notice'], 'attribution notice')
+        if code is None:
+            require(meta['akn4eu_root_element'] == 'doc' and meta['akn4eu_document_name'] == 'COMMUNIC'
+                    and meta['akn4eu_frbrprescriptive'] is False
+                    and date(meta['document_date']).year == int(_COMMISSION.fullmatch(key)[1]),
+                    'final PDF metadata')
+        else:
+            guide = code.startswith('5')
+            require(published >= dt.date(2023, 10, 1) and published.year == int(code[1:5])
+                    and meta['akn4eu_root_element'] == ('doc' if guide else 'act')
+                    and meta['akn4eu_frbrprescriptive'] is (not guide)
+                    and meta['akn4eu_document_name'] in (('NOTICE', 'COMMUNIC') if guide else ACT_TYPES[code[5]]),
+                    'OJ metadata')
+        witness = src['manifestation']
+        fields(witness, 'schema media_type size text_sha256 records_sha256 identity_sha256', 'manifestation')
+        require(witness['schema'] == 'akn4eu/manifestation@1' and witness['media_type'] == media
+                and type(witness['size']) is int and 0 < witness['size'] <= 128_000_000,
+                'manifestation media or size')
+        checks = [r['source_sha256'], witness['text_sha256'], witness['records_sha256']]
+        for h in checks:
+            check_sha(h, 'manifestation digest')
+        require(len(set(checks)) == len(checks) and witness['identity_sha256'] == manifestation_identity(meta, src, witness),
+                'manifestation commitment')
+    except (TypeError, KeyError, AttributeError, IndexError) as exc:
+        raise ValueError('malformed manifestation') from exc
+
+
+def _published(meta):
+    # The date printed on Commission guidance is not its first publication.
+    if meta['publication_date'] is None:
+        require(commission(meta['document_key']), 'missing publication date')
+        return None
+    return date(meta['publication_date'])
+
+
 def validate_attributions(r):
     key, meta = r['document_key'], r['instrument']['metadata']
-    published = date(meta['publication_date'])
+    published = _published(meta)
     ledger = meta['source_attributions']
     fields(ledger, 'schema records', 'attributions')
     require(ledger['schema'] == 'eu-legal-to-json/source-attribution@1.0', 'attribution schema')
     extra = first_admission_sources(r)
     require(len(array(ledger['records'], 'attributions')) == 1 + len(extra), 'source attribution')
     src = ledger['records'][0]
-    fields(src, 'id provider official_url source_sha256 verified_on notice', 'attribution')
+    _act_edition(key, meta)
+    media = ('application/pdf' if commission(key) and key not in FINAL_GUIDANCE
+             else _oj_media(key, r['official_url']))
+    if media:
+        _bind_manifestation(r, media)
+    else:
+        fields(src, 'id provider official_url source_sha256 verified_on notice', 'attribution')
     provider = 'European Union Agency for Cybersecurity' if key == ENISA else 'European Union'
     require(src['id'] == 'official' and src['provider'] == provider and src['official_url'] == r['official_url']
-            and src['source_sha256'] == r['source_sha256'] and date(src['verified_on']) >= published, 'source attribution')
+            and src['source_sha256'] == r['source_sha256'] and date(src['verified_on']) >= date(meta['document_date'])
+            and (published is None or date(src['verified_on']) >= published), 'source attribution')
     prose(src['notice'], 'attribution notice')
 
 
-def metadata(r):
+def metadata(r, *, draft=False):
     bind_pdf_source(r['document_key'], r['official_url'], r['source_sha256'])
     inst, key = r['instrument'], r['document_key']
     celex, lang = expression(key)
@@ -543,7 +797,7 @@ def metadata(r):
     else:
         names = ('NOTICE', 'COMMUNIC') if guide else ACT_TYPES[celex[5]]
     fields(inst, 'schema contract_profile producer ontology target_schema_contract metadata nodes headings '
-           'structural_edges case_law canonical_edges intentional_absences qa_lineage', 'instrument')
+           'structural_edges case_law canonical_edges intentional_absences' + ('' if draft else ' qa_lineage'), 'instrument')
     require(inst['schema'] == 'akn4eu/legal-mapping@1.0.0' and inst['contract_profile'] == 'native_full', 'profile')
     prod = inst['producer']
     fields(prod, 'name version', 'producer')
@@ -561,11 +815,13 @@ def metadata(r):
             and meta['akn4eu_root_element'] == ('doc' if guide else 'act') and meta['akn4eu_document_name'] in
             names, 'source identity')
     require(meta['akn4eu_frbrprescriptive'] is (not guide), 'prescriptive')
-    published = date(meta['publication_date'])
-    require(date(meta['document_date']) <= published, 'chronology')
+    published = _published(meta)
+    adopted = date(meta['document_date'])
+    require(published is None or adopted <= published, 'chronology')
     if celex is None:
-        require(meta['document_date'] == FINAL_GUIDANCE[key][2] and
-                (key != ENISA or meta['publication_date'] == meta['document_date']), 'final guidance date')
+        if key in FINAL_GUIDANCE:
+            require(meta['document_date'] == FINAL_GUIDANCE[key][2] and
+                    (key != ENISA or meta['publication_date'] == meta['document_date']), 'final guidance date')
     elif '(' in celex:
         require(published == issue_date(celex), 'publication date')
     elif celex.startswith('5'):
@@ -583,8 +839,8 @@ def metadata(r):
 UNNUMBERED = r'guidance-unnumbered-(?:(?!000)[0-9]{3}|[1-9][0-9]{3,})'
 
 
-def inventory(r):
-    guide = metadata(r)
+def inventory(r, *, draft=False):
+    guide = metadata(r, draft=draft)
     inst, key = r['instrument'], r['document_key']
     nodes, decisions_seen = {}, set()
     for group in ('nodes', 'headings', 'case_law'):
@@ -783,7 +1039,7 @@ DISCLAIMER = 'No compliance, equivalence, displacement or priority is asserted.'
 def work(doc):
     if doc == LEGACY_GUIDE:
         return CRA_OJ
-    if doc in FINAL_GUIDANCE:
+    if doc in FINAL_GUIDANCE or commission(doc):
         return doc.split('@')[0]
     code = expression(doc)[0]
     return '3'+code[1:].split('-')[0] if code[0] == '0' else code
@@ -794,7 +1050,7 @@ def endpoint(ep, registry, texts):
     doc, ref = ep['document_key'], ep['canonical_ref']
     require(doc in registry and ref.startswith(doc+'/') and ref in texts and texts[ref].strip(), 'endpoint')
     local = ref.split('/', 1)[1]
-    guide = doc == LEGACY_GUIDE or doc in FINAL_GUIDANCE or doc.startswith('celex:5')
+    guide = doc == LEGACY_GUIDE or doc in FINAL_GUIDANCE or commission(doc) or doc.startswith('celex:5')
     if guide:
         require(re.fullmatch('guidance-point-[0-9]+', local) or re.fullmatch(UNNUMBERED, local) or
                 re.fullmatch(NODE_IDS['annex_point'], local), 'guidance endpoint')
@@ -825,7 +1081,7 @@ def cross_anchor(a, ep, role, texts, locators):
     check_quote(a, a['quote'], texts[ref])
 
 
-def cross_semantics(e, source_kind, target_kind):
+def cross_semantics(e, source_kind, target_kind, *, draft=False):
     family, relation = e['relation_family'], e['relation']
     require(family in FAMILIES and relation in FAMILIES[family].split(), 'cross family')
     comparison = family in ('analytical','terminological')
@@ -837,8 +1093,9 @@ def cross_semantics(e, source_kind, target_kind):
         extra = ' reference_role'
         require(e.get('reference_role') in REFERENCE_ROLES, 'reference role')
     fields(e, 'edge_id source target relation relation_family scope confidence directionality assertion_mode '
-           'legal_effect reasoning qualifiers evidence review' + extra, 'cross edge')
-    require(e['review'] == {'status':'accepted','independent_qa_rounds':2}, 'review')
+           'legal_effect reasoning qualifiers evidence' + ('' if draft else ' review') + extra, 'cross edge')
+    if not draft:
+        require(e['review'] == {'status':'accepted','independent_qa_rounds':2}, 'review')
     require(e['confidence'] == 'high', 'confidence')
     require(e['scope'] == 'inter_document', 'scope')
     direction(e, e['source']['canonical_ref'], e['target']['canonical_ref'], relation in SYMMETRIC)
@@ -879,9 +1136,9 @@ def cross_semantics(e, source_kind, target_kind):
     return roles
 
 
-def cross_edges(r, registry, known, nodes):
+def cross_edges(r, registry, known, nodes, *, draft=False):
     key, cross = r['document_key'], r['cross']
-    fields(cross, 'edges pairs unresolved rejected reviews', 'cross')
+    fields(cross, 'edges pairs unresolved rejected' + ('' if draft else ' reviews'), 'cross')
     for k in cross:
         array(cross[k], 'cross '+k)
     docs = set(registry) | {key}
@@ -897,7 +1154,7 @@ def cross_edges(r, registry, known, nodes):
             require(right=='celex:32022L2555@oj:eng' and dst['canonical_ref'].split('/')[-1] in ('article-Art21-Para5','article-Art23-Para11'),'wrong enabling provision')
         require(identifier(e['edge_id']) not in ids, 'duplicate cross identifier')
         ids.add(e['edge_id'])
-        roles = cross_semantics(e, s, t)
+        roles = cross_semantics(e, s, t, draft=draft)
         x, y = src['canonical_ref'], dst['canonical_ref']
         kind = e['relation']
         if kind == 'narrower_than':
@@ -999,12 +1256,14 @@ CHECKS = {
 }
 
 
-def decisions(cross, rounds):
-    expected = {}
+def _row_subjects(cross):
     verdicts = {'edges':'accepted','pairs':'assessed','unresolved':'withheld','rejected':'rejected'}
-    for group, verdict in verdicts.items():
-        for i, row in enumerate(cross[group]):
-            expected[f'/cross/{group}/{i}'] = (digest(row), verdict)
+    return {f'/cross/{group}/{i}': (digest(row), verdict)
+            for group, verdict in verdicts.items() for i, row in enumerate(cross[group])}
+
+
+def decisions(cross, rounds):
+    expected = _row_subjects(cross)
     observed = [{}, {}]
     for record in cross['reviews']:
         fields(record, 'subject row_sha256 decision round reviewer reasoning', 'decision')
