@@ -14,7 +14,7 @@ This is a research boundary, not a conclusion about legal applicability. Origina
 
 ### Legislation covered
 
-The following acts are in [v1.1.0](https://github.com/bguenther557/eu-law-graph/releases/tag/v1.1.0). Each act appears once, even if the graph contains more than one version or mapping. A citation alone does not count as coverage.
+The following acts are in [v1.2.0](https://github.com/bguenther557/eu-law-graph/releases/tag/v1.2.0). Each act appears once, even if the graph contains more than one version or mapping. A citation alone does not count as coverage.
 
 **Data protection**
 
@@ -24,6 +24,7 @@ The following acts are in [v1.1.0](https://github.com/bguenther557/eu-law-graph/
 
 - Regulation (EU) 2024/1689 — Artificial Intelligence Act (AI Act)
 - Regulation (EU) 2026/1744 — Digital Omnibus on AI
+- Commission Implementing Regulation (EU) 2026/1755 — AI Act evaluations of general-purpose AI models and proceedings on fines
 
 **Cybersecurity and product security**
 
@@ -41,9 +42,16 @@ The following acts are in [v1.1.0](https://github.com/bguenther557/eu-law-graph/
 - Commission Delegated Regulation (EU) 2025/301 — DORA reporting deadlines and content for major ICT-related incidents, and voluntary notifications of significant cyber threats
 - Commission Implementing Regulation (EU) 2025/302 — DORA forms, templates and procedures for incident reporting and cyber threat notifications
 
-**Checking another release.** Use the [reader’s `coverage` query](./relate/READER.md) on the file selected by `current.json`. For example, Commission Implementing Regulation (EU) 2026/1755 — certain Commission proceedings under the AI Act — is not in v1.1.0. In a later release, look for `celex:32026R1755@oj:eng` in `expressions` before treating it as covered.
+### Commission guidance covered
 
-Commission guidance and judgments are separate from legislation. The reader lists guidance among the expressions and reports judicial decisions separately.
+Guidance explains legislation but is not binding.
+
+- C(2025) 5053 final — Guidelines on the definition of an AI system (AI Act, Article 3)
+- C(2025) 5052 final — Guidelines on prohibited AI practices (AI Act, Article 5)
+- C/2026/6005 — Guidelines on transparency obligations (AI Act, Article 50)
+- C(2026) 5252 final — Guidance on the Cyber Resilience Act
+
+Judgments are reported separately. **To check another release,** use the [reader’s `coverage` query](./relate/READER.md) on the file selected by `current.json`.
 
 ## Which file is current?
 
@@ -53,7 +61,7 @@ Commission guidance and judgments are separate from legislation. The reader list
 
 For read-only legal research, agents need only the native `.rl` file and a compatible reader after verifying the release. No archive extraction, Relate CLI or rebuild is required. A storage-only edition can have a new release tag, asset ID and file SHA-256 with the same legal operation ID and logical digest. Always use the tag and asset ID from the pinned manifest, not a tag guessed from the operation ID.
 
-The eleven instrument files and `cross-relations-mappings.md` at [the migration baseline](https://github.com/bguenther557/eu-law-graph/tree/8088ea1a49ba457d2cd384ad3d7b93f1623d9e6a) are **historical, read-only reconstruction inputs**, not current mappings or publication targets. `requests/` contains sealed transaction inputs, not an alternative editable graph. Even a public release or a completed request is not an activation receipt. If the manifest or asset cannot be verified, stop: do not fall back to those files.
+The eleven instrument files and `cross-relations-mappings.md` at [the migration baseline](https://github.com/bguenther557/eu-law-graph/tree/8088ea1a49ba457d2cd384ad3d7b93f1623d9e6a) are **historical, read-only reconstruction inputs**, not current mappings or publication targets. `requests/` contains sealed transaction inputs of releases up to v1.1.0, not an alternative editable graph. Even a public release or a completed request is not an activation receipt. If the manifest or asset cannot be verified, stop: do not fall back to those files.
 
 ## Read locally
 
@@ -104,7 +112,7 @@ For all current cross-act assessments use `current-assessment.json` from that ex
 
 ## Corrections and provenance
 
-[Open an issue](https://github.com/bguenther557/eu-law-graph/issues) with a release tag, revision UID, source and target addresses, the disputed interpretation and exact official pinpoints. Do not include private material. New expressions use the [reviewed handoff](./relate/HANDOFF.md), both directions of every affected pair and independent reviews, including omissions. The [package workflow](./relate/PACKAGE.md) requires a separate decision to promote a privately verified snapshot. It transfers those bytes without rebuilding them. After independent download and verification, activation changes only the manifest pointer. A fresh reader query checks the active release against the expected change. Revisions must preserve their predecessor and original grounds. A new interpretation must never be smuggled in through a structural correction.
+[Open an issue](https://github.com/bguenther557/eu-law-graph/issues) with a release tag, revision UID, source and target addresses, the disputed interpretation and exact official pinpoints. Do not include private material. New expressions use the [reviewed handoff](./relate/HANDOFF.md), both directions of every affected pair and independent reviews, including omissions. The snapshot is built and verified privately, and exactly those bytes are published without rebuilding them. The [package workflow](./relate/PACKAGE.md) describes an automated transport that v1.2.0 did not use. Activation changes only the manifest pointer. A fresh reader query checks the active release against the expected change. Revisions must preserve their predecessor and original grounds. A new interpretation must never be smuggled in through a structural correction.
 
 **Official sources prevail.** Check [EUR-Lex and the Official Journal](https://eur-lex.europa.eu/), [CURIA](https://curia.europa.eu/) and the relevant official national court publications. The mappings and interpretations are AI-assisted, unofficial research, not legal advice. They may be incomplete, incorrect or outdated. [AKN4EU](https://op.europa.eu/en/web/eu-vocabularies/akn4eu) informs the structure; no official conformance or endorsement is claimed.
 
