@@ -12,6 +12,47 @@ The deciding question is who the rule directly governs and in what capacity. A r
 
 This is a research boundary, not a conclusion about legal applicability. Original text, citations, historical versions and verified links remain intact, including references to instruments outside the selection.
 
+### Legislation covered
+
+The following acts are in [v1.2.0](https://github.com/bguenther557/eu-law-graph/releases/tag/v1.2.0). Each act appears once, even if the graph contains more than one version or mapping. A citation alone does not count as coverage.
+
+**Data protection**
+
+- Regulation (EU) 2016/679 — General Data Protection Regulation (GDPR)
+
+**Artificial intelligence**
+
+- Regulation (EU) 2024/1689 — Artificial Intelligence Act (AI Act)
+- Regulation (EU) 2026/1744 — Digital Omnibus on AI
+- Commission Implementing Regulation (EU) 2026/1755 — AI Act evaluations of general-purpose AI models and proceedings on fines
+
+**Cybersecurity and product security**
+
+- Directive (EU) 2022/2555 — NIS 2 Directive (NIS2)
+- Commission Implementing Regulation (EU) 2024/2690 — NIS2 cybersecurity risk management and significant incident criteria for specified providers
+- Regulation (EU) 2024/2847 — Cyber Resilience Act (CRA)
+- Commission Implementing Regulation (EU) 2025/2392 — CRA categories of important and critical products with digital elements
+- Commission Delegated Regulation (EU) 2026/881 — CRA grounds for delaying the dissemination of notifications
+
+**Digital operational resilience in finance**
+
+- Regulation (EU) 2022/2554 — Digital Operational Resilience Act (DORA)
+- Commission Delegated Regulation (EU) 2024/1772 — DORA incident and cyber threat classification and materiality thresholds
+- Commission Delegated Regulation (EU) 2024/1774 — DORA ICT risk management tools and simplified framework
+- Commission Delegated Regulation (EU) 2025/301 — DORA reporting deadlines and content for major ICT-related incidents, and voluntary notifications of significant cyber threats
+- Commission Implementing Regulation (EU) 2025/302 — DORA forms, templates and procedures for incident reporting and cyber threat notifications
+
+### Commission guidance covered
+
+Guidance explains legislation but is not binding.
+
+- C(2025) 5053 final — Guidelines on the definition of an AI system (AI Act, Article 3)
+- C(2025) 5052 final — Guidelines on prohibited AI practices (AI Act, Article 5)
+- C/2026/6005 — Guidelines on transparency obligations (AI Act, Article 50)
+- C(2026) 5252 final — Guidance on the Cyber Resilience Act
+
+Judgments are reported separately. **To check another release,** use the [reader’s `coverage` query](./relate/READER.md) on the file selected by `current.json`.
+
 ## Which file is current?
 
 **Only [current.json](./current.json) at a pinned `main` commit selects the operative graph.** Download the `.rl` file identified by its `name` field from that exact release. Never select by date, by filename alone or by the GitHub “latest” shortcut. Each release includes `manifest.json`, `qa.json` and `changes.md`. The release manifest identifies the graph asset, byte length, SHA-256, logical graph digest, build commit, predecessor and reviewed operation. The Git source archive alone does not include that binary.
@@ -20,7 +61,7 @@ This is a research boundary, not a conclusion about legal applicability. Origina
 
 For read-only legal research, agents need only the native `.rl` file and a compatible reader after verifying the release. No archive extraction, Relate CLI or rebuild is required. A storage-only edition can have a new release tag, asset ID and file SHA-256 with the same legal operation ID and logical digest. Always use the tag and asset ID from the pinned manifest, not a tag guessed from the operation ID.
 
-The eleven instrument files and `cross-relations-mappings.md` at [the migration baseline](https://github.com/bguenther557/eu-law-graph/tree/8088ea1a49ba457d2cd384ad3d7b93f1623d9e6a) are **historical, read-only reconstruction inputs**, not current mappings or publication targets. `requests/` contains sealed transaction inputs, not an alternative editable graph. Even a public release or a completed request is not an activation receipt. If the manifest or asset cannot be verified, stop: do not fall back to those files.
+The eleven instrument files and `cross-relations-mappings.md` at [the migration baseline](https://github.com/bguenther557/eu-law-graph/tree/8088ea1a49ba457d2cd384ad3d7b93f1623d9e6a) are **historical, read-only reconstruction inputs**, not current mappings or publication targets. `requests/` contains sealed transaction inputs of releases up to v1.1.0, not an alternative editable graph. Even a public release or a completed request is not an activation receipt. If the manifest or asset cannot be verified, stop: do not fall back to those files.
 
 ## Read locally
 
@@ -71,7 +112,7 @@ For all current cross-act assessments use `current-assessment.json` from that ex
 
 ## Corrections and provenance
 
-[Open an issue](https://github.com/bguenther557/eu-law-graph/issues) with a release tag, revision UID, source and target addresses, the disputed interpretation and exact official pinpoints. Do not include private material. New expressions use the [reviewed handoff](./relate/HANDOFF.md), both directions of every affected pair and independent reviews, including omissions. The [package workflow](./relate/PACKAGE.md) requires a separate decision to promote a privately verified snapshot. It transfers those bytes without rebuilding them. After independent download and verification, activation changes only the manifest pointer. A fresh reader query checks the active release against the expected change. Revisions must preserve their predecessor and original grounds. A new interpretation must never be smuggled in through a structural correction.
+[Open an issue](https://github.com/bguenther557/eu-law-graph/issues) with a release tag, revision UID, source and target addresses, the disputed interpretation and exact official pinpoints. Do not include private material. New expressions use the [reviewed handoff](./relate/HANDOFF.md), both directions of every affected pair and independent reviews, including omissions. The snapshot is built and verified privately, and exactly those bytes are published without rebuilding them. The [package workflow](./relate/PACKAGE.md) describes an automated transport that v1.2.0 did not use. Activation changes only the manifest pointer. A fresh reader query checks the active release against the expected change. Revisions must preserve their predecessor and original grounds. A new interpretation must never be smuggled in through a structural correction.
 
 **Official sources prevail.** Check [EUR-Lex and the Official Journal](https://eur-lex.europa.eu/), [CURIA](https://curia.europa.eu/) and the relevant official national court publications. The mappings and interpretations are AI-assisted, unofficial research, not legal advice. They may be incomplete, incorrect or outdated. [AKN4EU](https://op.europa.eu/en/web/eu-vocabularies/akn4eu) informs the structure; no official conformance or endorsement is claimed.
 
