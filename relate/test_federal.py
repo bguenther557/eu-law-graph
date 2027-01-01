@@ -529,6 +529,72 @@ class Bundles(unittest.TestCase):
                 r.apply(G, [self.bundle(G, fx.A, *[x for x in ((old[:a], new[:b]), (old[a + 7:], new[b + 7:])) if x[0] != x[1]])], g.sha('second'))
                 self.assertEqual((G.nodes[fx.A][1]['text'], G.nodes[rev][1]['status']), (new, 'confirmed'))
 
+    def test_an_opening_goes_to_its_own_point(self):
+        """"3. Training:" was stored at the end of point 2 and belongs in front of the first unit of point 3."""
+        def graph(donor, receiver, third='Conditions for making reports.'):
+            body = {fx.A: donor, fx.B: third, fx.A + '-subunit-1': receiver, fx.C: 'Training is a national matter.'}
+            data = {'units': [{'text': t} for t in body.values()]}
+            units = {ref: dict(i=0, ptr=f'/units/{n}', doc=ref.split('/')[0], local=ref.split('/')[1], type='article_paragraph', text=t, locator=f'Article {n + 1}')
+                     for n, (ref, t) in enumerate(body.items())}
+            G = g.materialize([data], [g.source('fixture.json', data)], units, {}, [], [], {})
+            g.seal(G, g.sha('baseline'), None, {})
+            return G
+        point = fx.A + '-subunit-1'
+        front = lambda words, **change: [dict(dict(start=0, end=0, before_sha256=g.sha(''), after=words), **change)]
+        cut = ((' | 3. Training:', ''),)
+        G = graph('Supply of water. | 3. Training:', 'Systems for access to schools.')
+        row = fx.relation(G, src=point, dst=fx.B)
+        row['proposal']['evidence'][0].update(quote='Systems for access to schools.', quote_sha256=g.sha('Systems for access to schools.'), char_start=0, char_end=30)
+        r.apply(G, [fx.review(row)], g.sha('first'))
+        fx.finish(G, g.sha('first'))
+        rev = next(u for u, (k, p) in G.nodes.items() if k == 'RelationAssertion')
+        kept = g.enc(G.nodes[rev])
+        rows = [self.bundle(G, fx.A, *cut), self.bundle(G, point, edits=front('3. Training:\n'))]
+        r.apply(G, rows, g.sha('second'))
+        self.assertEqual((G.nodes[fx.A][1]['text'], G.nodes[point][1]['text']), ('Supply of water.', '3. Training:\nSystems for access to schools.'))
+        self.assertEqual(g.enc(G.nodes[rev]), kept)  # a quotation of the whole earlier text stays
+        fx.finish(G, g.sha('second'))
+        with tempfile.TemporaryDirectory() as tmp:
+            g.store(G, Path(tmp) / 'x.rl')
+            self.assertEqual(g.open_graph(Path(tmp) / 'x.rl').nodes[point][1]['text'][:12], '3. Training:')
+        H = graph('Supply of water. | 3. Training:', 'Systems for schools.')  # the opening of the next point does not qualify the quotation before it
+        row = fx.relation(H, src=fx.A, dst=fx.B)
+        row['proposal']['evidence'][0].update(quote='Supply of water', quote_sha256=g.sha('Supply of water'), char_start=0, char_end=15)
+        row['sources'][0] = fx.source(H, fx.A, 'Supply of water.')
+        r.apply(H, [fx.review(row)], g.sha('first'))
+        fx.finish(H, g.sha('first'))
+        r.apply(H, [self.bundle(H, fx.A, *cut), self.bundle(H, point, edits=front('3. Training:\n'))], g.sha('second'))
+        self.assertEqual(len(fx.projections(H)), 1)
+        # the end of a sentence that looks like an opening still counts as a shortened quotation
+        anchor = dict(quote='Report it by', details='{}')
+        for text, end, kept in (('Report it by 2. August except here:', 12, False), ('Report it by then. | 3. Training:', 18, True), ('Report it by then. 3. Training:', 18, False)):
+            edit = [dict(start=end, end=len(text), before_sha256=g.sha(text[end:]), after='')]
+            with self.subTest(text=text):
+                self.assertEqual(r._unaffected(text, [dict(anchor, quote=text[:end].rstrip('.'))], edit, text[:end]), kept)
+        for name, donor, edits, words, message in [
+                ('lost', 'Water. | 3. Training:', cut, None, 'leave one unit'), ('invented', 'Water. | 3. Training:', None, '3. Training:\n', 'leave one unit'),
+                ('changed', 'Water. | 3. Training:', cut, '3. Work:\n', 'leave one unit'), ('no opening', 'Water. | not', ((' | not', ''),), 'Not\n', 'layout code'),
+                ('sentence', 'Water. | 3. Be good. Training:', ((' | 3. Be good. Training:', ''),), '3. Be good. Training:\n', 'layout code'),
+                ('letters', 'Water. | 3. Training; work:', ((' | 3. Training; work:', ''),), '3. Training; work:\n', 'layout code'),
+                ('long number', 'Water. | 103. Training:', ((' | 103. Training:', ''),), '103. Training:\n', 'layout code'),
+                ('end of a sentence', 'Report it by 2. August except here:', ((' 2. August except here:', ''),), '2. August except here:\n', 'own line'),
+                ('unfinished', 'Report it under Article | 12. Providers must:', ((' | 12. Providers must:', ''),), '12. Providers must:\n', 'own line'),
+                ('word joined', 'Water. | 3. Training:', cut, '3. Training:', 'layout code'), ('code left', 'Water. | 3. Training:', cut, '3. Training: | ', 'layout code')]:
+            H = graph(donor, 'Systems for schools.')
+            rows = ([self.bundle(H, fx.A, *edits)] if edits else []) + ([self.bundle(H, point, edits=front(words))] if words else [])
+            with self.subTest(name), self.assertRaisesRegex(ValueError, message):
+                r.apply(H, rows, g.sha('second'))
+        H = graph('Water. | 3. Training:', 'Systems for schools.', 'Reports.')
+        donor = self.bundle(H, fx.A, *cut)
+        for rows in ([donor, self.bundle(H, point, edits=front('3. Training:\n')), self.bundle(H, fx.B, edits=front('3. Training:\n'))],  # two receivers
+                     [donor, self.bundle(H, point, edits=front('3. Training:\n'), name='page-footer')],                                    # another kind of error
+                     [donor, self.bundle(H, fx.C, edits=front('3. Training:\n'))]):                                                          # another act
+            with self.assertRaisesRegex(ValueError, 'leave one unit'):
+                r.apply(H, rows, g.sha('second'))
+        for edits in (front('3. Training:\n') * 2, front('3. Training:\n', before_sha256=g.sha('S')), front('3. Training:\n', start=5, end=5, before_sha256=g.sha('')), front(''), front('\n'), front('\xa0')):
+            with self.subTest(edits=edits), self.assertRaisesRegex(ValueError, 'correction span'):
+                r.apply(H, [donor, self.bundle(H, point, edits=edits)], g.sha('second'))
+
     def test_odd_text_is_read_in_linear_time(self):
         self.assertEqual(r._plain('[' + r'\a' * 4000), '[' + r'\a' * 4000)
 
