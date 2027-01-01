@@ -115,33 +115,68 @@ def relation(G, src=A, dst=B, prior_uid=None, reason='The text directly points t
 
 
 PDF = 'commission-guidance:C2025-9998-FINAL@final:eng'
+PDF2 = 'commission-guidance:C2024-9997-FINAL@final:eng'
 PDF_URL = 'https://ec.europa.eu/newsroom/dae/redirection/document/999998'
-P1, P2 = PDF + '/guidance-point-001', PDF + '/guidance-point-002'
+P1, P2, STATUS, ANNEX = (PDF + '/' + x for x in ('guidance-point-001', 'guidance-point-002',
+                                                 'guidance-unnumbered-003', 'annex-I-Point1'))
+Q1, Q2 = PDF2 + '/guidance-point-001', PDF2 + '/guidance-point-002'
+FILES = {PDF: (PDF_URL, g.sha('admitted file'), '2025-12-05'),
+         PDF2: (PDF_URL.replace('999998', '999997'), g.sha('second file'), '2024-09-09')}
 
 
 def pdf_fixture(admitted=True):
-    """Two points of an invented final Commission PDF. Such a document has no CELEX number."""
-    texts = {P1: 'Systems may adapt after deployment.', P2: 'Adaptation is optional for every system.'}
+    """Invented final Commission PDFs, which have no CELEX number, and two acts."""
+    texts = {P1: 'Systems may adapt after deployment.', P2: 'Adaptation is optional for every system.',
+             STATUS: 'These guidelines are not binding.', ANNEX: 'Example of a system that adapts.',
+             Q1: 'Reports follow the directive.', Q2: 'The second guidelines are not binding.',
+             A: 'Apply Article 2 in three cases.', C: 'Conditions for making reports.'}
     data = {'units': [{'text': t} for t in texts.values()]}
-    units = {ref: dict(i=0, ptr=f'/units/{n}', doc=PDF, local=ref.split('/')[1], type='article_paragraph',
-                       text=text, locator=f'Point ({n + 1}), p. 1') for n, (ref, text) in enumerate(texts.items())}
+    units = {ref: dict(i=0, ptr=f'/units/{n}', doc=ref.split('/')[0], local=ref.split('/')[1], text=text,
+                       type='annex_point' if ref == ANNEX else 'article_paragraph', locator=f'Place {n + 1}')
+             for n, (ref, text) in enumerate(texts.items())}
     G = g.materialize([data], [g.source('fixture.json', data)], units, {}, [], [], {})
-    if admitted:
-        G.put('SourceManifestation', 'meta:pdf', origin=G.nodes[P1][1]['origin'], details='{}',
-              url=PDF_URL, sha256=g.sha('admitted file'))
-        G.link('expr:' + PDF, 'MANIFESTATION', 'meta:pdf')
+    for doc, (url, digest, _) in FILES.items() if admitted else ():
+        G.put('SourceManifestation', 'meta:' + doc, origin=G.nodes[doc + '/guidance-point-001'][1]['origin'],
+              details='{}', url=url, sha256=digest)
+        G.link('expr:' + doc, 'MANIFESTATION', 'meta:' + doc)
     g.seal(G, g.sha('baseline'), None, {})
     return G
 
 
+def pdf_sources(G, row, refs, **change):
+    """Official evidence for REFS. CHANGE falsifies the evidence of the PDFs."""
+    row['sources'] = [source(G, ref) for ref in refs]
+    for ref, proof in zip(refs, row['sources']):
+        if ref.split('/')[0] in FILES:
+            url, digest, day = FILES[ref.split('/')[0]]
+            proof.update(dict(official_url=url, source_sha256=digest, published_on=day), **change)
+    row['as_of'] = '2026-01-01'
+    return review(row)
+
+
 def pdf_row(G, action='densify', uid=None, reason='Point 2 limits what the word may in point 1 permits.', **change):
-    src, dst = P2, P1
-    row = relation(G, src, dst, uid, reason)
+    row = relation(G, P2, P1, uid, reason)
     edge = dict(row['proposal'], relation='qualifies', assertion_mode='analytical', legal_effect='none_asserted')
     row.update(action=action, proposal=None if action == 'withdraw' else edge)
-    for proof in row['sources']:
-        proof.update(dict(official_url=PDF_URL, source_sha256=g.sha('admitted file')), **change)
-    return review(row)
+    return pdf_sources(G, row, (P2, P1), **change)
+
+
+def guidance_row(G, src, dst, status=None, kind='explicitly_references', binding=False, **change):
+    """A citation between a PDF and another work. STATUS is the unit that states the non-binding character."""
+    row = relation(G, src, dst, reason=f'The passage in {src} names the document of {dst} directly.')
+    edge, refs = row['proposal'], (src, dst)
+    edge['relation'] = kind
+    if not binding:
+        edge['legal_effect'] = 'interpretive'
+    if status:
+        edge['assertion_mode'] = 'formal_metadata'
+        edge['evidence'][0]['anchor_role'] = 'guidance_source'
+        unit, text = G.nodes[status][1], G.nodes[status][1]['text']
+        edge['evidence'].append(dict(document_key=unit['doc'], canonical_ref=status, anchor_role='source_status',
+                                     quote=text, locator=unit['locator'], char_start=0, char_end=len(text),
+                                     quote_sha256=g.sha(text), node_text_sha256=g.sha(text)))
+        refs += status,
+    return pdf_sources(G, row, refs, **change)
 
 
 def withdrawal(G, uid):
@@ -552,13 +587,41 @@ class Revision(unittest.TestCase):
         self.reject(G, [pdf_row(G, source_sha256=g.sha('another file'))], 'admitted PDF')
         self.reject(G, [pdf_row(G, official_url=other)], 'admitted PDF')
         self.reject(G, [pdf_row(G, celex='52025XC9998')], 'official identity')
+        self.reject(G, [pdf_row(G, published_on='2024-12-31')], 'evidence older than the PDF')
         bare = pdf_fixture(admitted=False)
         self.reject(bare, [pdf_row(bare)], 'admitted PDF')
+        act = guidance_row(G, P1, A, STATUS)
+        act['sources'][1]['celex'] = ''
+        self.reject(G, [review(act)], 'official identity')
         text = G.nodes[P1][1]['text']
         row = repair(G, P1, 'may', 'can')
         row['sources'][0].update(official_url=PDF_URL, source_sha256=g.sha('admitted file'))
         self.reject(G, [review(row)], 'exact OJ expression')
         self.assertEqual(G.nodes[P1][1]['text'], text)
+
+    def test_every_unit_of_an_issuer_pdf_is_guidance(self):
+        for src, dst, status in ((P1, A, STATUS), (STATUS, A, STATUS), (ANNEX, A, STATUS), (A, P1, None), (A, ANNEX, None)):
+            with self.subTest(src=src, dst=dst):
+                G = pdf_fixture()
+                r.apply(G, [guidance_row(G, src, dst, status)], OP)
+                finish(G)
+                (_, _, uid), = projections(G)
+                self.assertEqual(G.nodes[uid][1]['effect'], 'interpretive')
+                r.audit_history(G)
+        for src, dst, kind in ((ANNEX, A, 'explicitly_references'), (ANNEX, A, 'repeals'), (P1, A, 'repeals'),
+                               (A, ANNEX, 'implements'), (A, P1, 'implements')):
+            with self.subTest(src=src, dst=dst, kind=kind):
+                G = pdf_fixture()
+                self.reject(G, [guidance_row(G, src, dst, kind=kind, binding=True)])
+
+    def test_issuer_pdfs_keep_separate_dates_in_one_batch(self):
+        G = pdf_fixture()
+        rows = [guidance_row(G, P1, A, STATUS), guidance_row(G, Q1, C, Q2)]
+        for order in (rows, rows[::-1]):
+            H = pdf_fixture()
+            r.apply(H, order, OP)
+            finish(H)
+            self.assertEqual(len(projections(H)), 2)
 
     def test_no_relabelling_a_pinned_manifestation(self):
         G = fixture()

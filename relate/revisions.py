@@ -797,6 +797,8 @@ def _prestate(G, row):
 
 def _admitted_pdf(G, doc, proof):
     """An issuer PDF has no CELEX number. Its only evidence is the exact file admitted with the document."""
+    issued = d.FINAL_GUIDANCE[doc][2] if doc in d.FINAL_GUIDANCE else d._COMMISSION.fullmatch(doc)[1]
+    require(proof['published_on'] >= issued, 'evidence older than the PDF')
     files = (G.nodes[t][1] for s, kind, t, _ in G.edges if s == 'expr:' + doc and kind == 'MANIFESTATION')
     return any((p.get('url'), p.get('sha256')) == (proof['official_url'], proof['source_sha256']) for p in files)
 
@@ -1068,7 +1070,9 @@ def _verify_edge(G, work, row, previous, keys, reasons, retired):
         require(d.work(left['doc']) != d.work(right['doc']), 'cross expression of same work')
         kinds = {'legal_act': 'act', 'preamble_legal_basis': 'preamble-legal-basis',
                  'article_paragraph': 'article_paragraph', 'annex_point': 'annex_point', 'recital': 'recital'}
-        a, b = ('guidance' if 'guidance_point_number' in unit and unit['type'] == 'article_paragraph'
+        # As on admission, an annex of an issuer PDF is guidance, never a binding annex.
+        a, b = ('guidance' if 'guidance_point_number' in unit and
+                (unit['type'] == 'article_paragraph' or unit['type'] == 'annex_point' and not unit['celex'])
                 else kinds.get(unit['type']) for unit in ends)
         if left['type'] == 'preamble_citation':
             a = _basis_target(G, left, right)
