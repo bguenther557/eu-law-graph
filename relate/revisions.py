@@ -795,6 +795,14 @@ def _prestate(G, row):
     return p
 
 
+def _admitted_pdf(G, doc, proof):
+    """An issuer PDF has no CELEX number. Its only evidence is the exact file admitted with the document."""
+    issued = d.FINAL_GUIDANCE[doc][2] if doc in d.FINAL_GUIDANCE else d._COMMISSION.fullmatch(doc)[1]
+    require(proof['published_on'] >= issued, 'evidence older than the PDF')
+    files = (G.nodes[t][1] for s, kind, t, _ in G.edges if s == 'expr:' + doc and kind == 'MANIFESTATION')
+    return any((p.get('url'), p.get('sha256')) == (proof['official_url'], proof['source_sha256']) for p in files)
+
+
 def _source(G, row, proof, ref, *, notice=False, projection=None, replay=None):
     d.fields(proof, 'prior celex published_on official_url source_sha256 locator quote quote_sha256 ' + ' '.join(_FLAGS),
              'official evidence')
@@ -817,11 +825,13 @@ def _source(G, row, proof, ref, *, notice=False, projection=None, replay=None):
     require(ref.startswith(doc + '/') and identity.endswith(':eng') and not u.get('ecli') and
             u['type'] not in ('judicial_decision', 'case_law'), 'unsupported text expression')
     base, lang = d.expression(identity)
-    require(lang == 'en' and base == u['celex'] and pub.year >= int(base[1:5]), 'expression identity')
+    require(lang == 'en' and (base or '') == u['celex'] and (not base or pub.year >= int(base[1:5])),
+            'expression identity')
+    require(base or not notice and _admitted_pdf(G, doc, proof), 'admitted PDF')
     if notice:
         require(re.fullmatch(re.escape(base) + r'R\((?!00\))[0-9]{2}\)', code), 'corrigendum identity')
     else:
-        require(code == base, 'official identity')
+        require(code == (base or ''), 'official identity')
     url, h = proof['official_url'], proof['source_sha256']
     # Source-only checks may supply just as_of. Full revision validation requires action.
     mapping_source = row.get('action') == MAPPING and not notice
@@ -1044,7 +1054,7 @@ def _verify_edge(G, work, row, previous, keys, reasons, retired):
         label, unit = work.nodes[ref]
         require(label == 'LegalUnit' and e[key]['document_key'] == unit['doc'], 'endpoint binding')
         node = dict(unit, canonical_ref=ref)
-        if unit['doc'].startswith('celex:5'):
+        if unit['doc'].startswith('celex:5') or d.commission(unit['doc']) or unit['doc'] in d.FINAL_GUIDANCE:
             node['guidance_point_number'] = unit['local']
         ends.append(node)
     left, right = ends
@@ -1060,7 +1070,9 @@ def _verify_edge(G, work, row, previous, keys, reasons, retired):
         require(d.work(left['doc']) != d.work(right['doc']), 'cross expression of same work')
         kinds = {'legal_act': 'act', 'preamble_legal_basis': 'preamble-legal-basis',
                  'article_paragraph': 'article_paragraph', 'annex_point': 'annex_point', 'recital': 'recital'}
-        a, b = ('guidance' if 'guidance_point_number' in unit and unit['type'] == 'article_paragraph'
+        # As on admission, an annex of an issuer PDF is guidance, never a binding annex.
+        a, b = ('guidance' if 'guidance_point_number' in unit and
+                (unit['type'] == 'article_paragraph' or unit['type'] == 'annex_point' and not unit['celex'])
                 else kinds.get(unit['type']) for unit in ends)
         if left['type'] == 'preamble_citation':
             a = _basis_target(G, left, right)
@@ -1446,7 +1458,7 @@ def _apply(G, rows, op):
         require(row['issue_key'] not in keys, 'duplicate revision issue')
         keys.add(row['issue_key'])
         for source in row['sources']:
-            code, url = source['celex'], source['official_url']
+            code, url = source['celex'] or source['prior']['uid'].split('/')[0], source['official_url']
             require(publications.setdefault(code, source['published_on']) == source['published_on'] and
                     files.setdefault(url, source['source_sha256']) == source['source_sha256'],
                     'inconsistent source binding')
