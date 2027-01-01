@@ -32,6 +32,44 @@ These IDs are technical. Keep original printed labels in locators. The existing 
 
 `delta.validate` screens literal citations only in the closed source-text and verbatim quote columns. The limited routes are ELI publication references on `data.europa.eu`, recognized EUR-Lex CELEX text links and the specified ENISA publication link (see `CITATION_URL`). No arbitrary EU-host paths, credentials, appended parameters, fragments, encoded substitutes, email or file paths. This exception does **not** apply to rationales, summaries, notes or reviews. It never rewrites the stored text. Each quoted slice must still match its source, offsets and SHA-256; verify source text against the official bytes separately. If a necessary passage fails privacy or rights review, withhold it and report the gap rather than editing the quotation. The scanner is not an anonymizer.
 
+## German federal statutes
+
+`delta.FEDERAL` lists the admitted statutes: BSIG, BDSG and TKG. A new entry needs source verification, review and tests.
+
+**Source.** The consolidated wording published by the Federal Ministry of Justice and the Federal Office of Justice on `www.gesetze-im-internet.de`. The official version is the Federal Law Gazette. `official_url` is `https://www.gesetze-im-internet.de/SLUG/xml.zip` and `source_sha256` covers the archive as downloaded. The service replaces this file with every build and keeps no earlier one, so the digest identifies the edition and the address alone does not. Before admission compare every section with a second official rendering, and compare the state of amendment, commencement clauses and transitional rules with the Gazette.
+
+**Key.** `gii:SLUG@YYYY-MM-DD:deu`, for example `gii:bsig_2025@2027-01-01:deu`. The date is the day for which the wording was checked. It is not the date of entry into force, of the last amendment or of the service build, and it does not mean that every provision already applies. `consolidation` in the attribution record adds the document number and build date of the service, the first promulgation and its status lines verbatim. It must hold that promulgation ≤ build date ≤ date in the key ≤ `verified_on`. `metadata` uses `celex: null`, language `de`, `akn4eu_document_name: FEDERAL_STATUTE`, root `act`, prescriptive `true`. A later wording of an admitted statute is no new work and cannot be appended yet. That needs its own reviewed rule. Published keys and unit IDs, including those with `-neNNNN`, must then stay addressable.
+
+**Units.** German wording is the only text. Explanations are English. No translation is stored as law.
+
+| Printed unit | `type` | Local ID | Locator |
+| --- | --- | --- | --- |
+| Subsection | `article_paragraph` | `par-30-abs-2` | § 30 Abs. 2 BSIG |
+| Section without subsections | `article_paragraph` | `par-1` | § 1 BSIG |
+| Numbered definition, if the section is split | `article_paragraph` | `par-2-nr-22` | § 2 Nr. 22 BSIG |
+| Numbered row of an annex | `annex_point` | `annex-1-nr-1.1.1` | Anlage 1 Nr. 1.1.1 BSIG |
+
+Sentences, numbers and letters are addresses inside a unit, not units. The text is stored once. `segments` maps each address to its place: `s-2@211-900 s-2-nr-4@430-560`. Numbers and letters are printed. Sentences are counted, because the source does not number them. A subsection with one sentence has no sentence level. If one sentence contains two lists with the same numbers, those numbers have no address.
+
+Two sections can be in force under one number, such as § 66 BSIG since 26 November 2026. Both then carry the serial of their official norm number (`par-66-ne0069`, `par-66-ne0071-abs-1`) and the section title in the locator. Neither has the plain address. `norm_number` replaces the page fields. `section_path` follows the arrangement of the service, which can differ from the Gazette.
+
+`applicability` is empty or an English note that starts with `As of YYYY-MM-DD: ` and the date of the key, so that it stays true when the law moves on. It says that the stored wording is not applicable yet or no longer, why, until when and where the applicable wording is printed. Example: § 66 BSIG keeps the earlier definition of critical installation (§ 2 Nr. 22 BSIG) in force until an ordinance under the KRITIS-Dachgesetz takes effect. A repealed section without text keeps its heading only, with the repeal as the note.
+
+An address shows that a cited place exists, not that the citation is right. After renumbering a statute can point to the wrong subsection. Compare the subject matter before you add a relation. Judgments inside the package of a statute are not covered.
+
+**Relations to EU law.** Keep three statements apart:
+
+| Statement | Relation |
+| --- | --- |
+| The statute turns a provision of a directive into national law | `transposes` |
+| It carries out or supplements a mandate that a regulation gives to the Member States (“shall”) | `implements_regulation` |
+| It uses an option of a regulation (“may”) or its express reference to Member State law as a possible basis | `exercises_opening_clause` |
+| It merely names the other provision | `explicitly_references`, `references_with_role` |
+
+The first three form the family `national`. They run from a statute to an article or annex of an EU act and are analytical assessments with `legal_effect: none_asserted`. `bridge_proposition` states the basis, `residual_differences` must name what differs or was compared, and the disclaimer is `delta.NATIONAL_DISCLAIMER`. The code checks only directive against regulation; whether a regulation commands or permits is for author and reviewers to decide. Silence of a regulation is neither. If the statute goes beyond a directive, `transposes` covers the corresponding part only. A reference alone proves no transposition, and none of these relations asserts that transposition is complete or correct. `implements`, `delegated_under`, `has_legal_basis_in`, `amends` and `repeals` from a statute to an EU act are refused, and so is any formal relation from EU law to a statute. List these assessments under `implicit` in the pair record. Other statutes cited by a statute stay in `unresolved` as `gii:SLUG` without a date, because such a reference normally follows the wording in force at the time.
+
+**Corrections.** Relations of an admitted statute can be replaced or withdrawn with the admitted file. Its text cannot be corrected under this version of the contract.
+
 ## Judgments
 
 Use `instrument.case_law` and a `judicial_decision` unit with the existing node fields. Keep `decision.ecli`, `court`, `official_url`, `source_sha256`, `decision_date`, `verified_on`, `holding`, `procedural_posture`, `later_history`, `notice`. Decision date ≤ verification date ≤ research cutoff. Use an official pinpoint and the **original wording in the verified source language** for text and evidence. Write the holding, procedural posture, later-treatment analysis, weight, limitations and rationales in English. A language flag cannot prove this: compare the official header, dispositive part, reasons, paragraph boundaries and any later treatment during independent review. An order, opinion, referral question, party submission, press release or headnote is not a judgment holding.

@@ -1,6 +1,8 @@
 """Append a single reviewed EU expression. No model calls, no permissive imports."""
 import graph as g
 
+STATUTE=('norm_number','segments','applicability')  # fields that only units of a statute carry
+
 def contains(graph,op):
     row=graph.nodes.get('change:'+op)
     return bool(row and row[0]=='Change' and row[1]['operation_id']==op)
@@ -28,7 +30,7 @@ def append(G,req,prev):
     for group in ('nodes','headings','case_law'):
         for n,u in enumerate(inst[group]):
             p=f'/instrument/{group}/{n}';ref=u['canonical_ref'];aliases[0,u['id']]=ref
-            units[ref]=dict(i=0,ptr=p,doc=key,local=u['id'],type=u['type'],text=u['text'],locator=u['locator'],ecli=u.get('decision',{}).get('ecli',''),section_path=u['section_path'],semantic_type=u.get('semantic_type',u['type']))
+            units[ref]=dict(i=0,ptr=p,doc=key,local=u['id'],type=u['type'],text=u['text'],locator=u['locator'],ecli=u.get('decision',{}).get('ecli',''),section_path=u['section_path'],semantic_type=u.get('semantic_type',u['type']),**{k:u[k] for k in STATUTE if k in u})
             for k in ('outbound_relations','inbound_relations'):
                 for j,e in enumerate(u[k]):put(f'{p}/{k}/{j}','mirror','exact reviewed projection',links=[eids[e['edge_id']]])
     for j,e in enumerate(inst['structural_edges']):

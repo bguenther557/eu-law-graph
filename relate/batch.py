@@ -30,6 +30,9 @@ def revision_scopes(rows):
     for row in rows:
         if row['action'] not in ('source_correction','corrigendum'):continue
         key=row['issue_key'];proposal=row['proposal']
+        if 'edits' in proposal:  # one kind of transcription error in one act is one issue
+            g.require(type(proposal.get('bundle')) is str,'bundle')
+            owners[key]=notices.setdefault((row['prior']['uid'].split('/')[0],proposal['bundle']),key)
         if row['action']=='corrigendum':
             code=row['sources'][1]['celex'];doc=row['prior']['uid'].split('/')[0]
             identity=(doc,code,proposal['before'],proposal['after'])
@@ -42,7 +45,7 @@ def revision_scopes(rows):
             # A new link that relies on a changed passage belongs to that
             # correction. Mere adjacency to a corrected article is not enough.
             changed={owners[text['issue_key']] for text in rows
-                     if text['action'] in ('source_correction','corrigendum')
+                     if text['action'] in ('source_correction','corrigendum') and 'before' in text['proposal']
                      for a in (row.get('proposal') or {}).get('evidence',[])
                      if a['canonical_ref']==text['prior']['uid'] and a['quote']
                      and a['quote'] not in text['proposal']['before']
@@ -123,7 +126,7 @@ def fold(G,r,m):
     g.require(old['operation_id']==m['operation_id'] and old['logical_sha256']==prev and not successor.contains(G,op),'replay or drift')
     for l,p in G.nodes.values():
         if l=='Change':g.require(g.parse(p['details']).get('run_id')!=r['run_id'],'run already released')
-    version,level,contract=v.policy(G,m);before=v.inventory(G)
+    version,level,contract=v.policy(G,m,[c['document_key'] for c in r['changes']]);before=v.inventory(G)
     g.require(G.fingerprint()==prev,'changed predecessor')
     historical=op==_V101_OPERATION
     if historical:
@@ -145,7 +148,7 @@ def fold(G,r,m):
     members=[];identities,judgments,sources=check_unique(G)
     for c in r['changes']:
         key=c['document_key'];work=delta.work(key)
-        g.require(key.endswith(':eng') and work not in identities and c['source_sha256'] not in sources,'duplicate work, edition or language')
+        g.require((key.endswith(':eng') or delta.federal(key)) and work not in identities and c['source_sha256'] not in sources,'duplicate work, edition or language')
         g.require(not (key.startswith('celex:52026XC06013@') and delta.LEGACY_GUIDE in successor.registered(G)),'known parallel publication')
         published=delta._published(c['instrument']['metadata'])
         g.require(delta.date(c['instrument']['metadata']['document_date'])<=delta.date(r['date']) and

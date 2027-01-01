@@ -143,6 +143,12 @@ def _nonpositive(client, want, row):
                 and unit['text_sha256'] == prior['content_sha256'], 'locator drift')
     else:
         # Recover the *entire* preimage, not just a hit on the replacement text.
+        if 'edits' in p:
+            import revisions
+            old, = [e['previous'] for e in revisions.history(client, event)]
+            require(unit['text_revision'] == event and g.sha(old['text']) == prior['content_sha256']
+                    and revisions._splice(old['text'], p['edits']) == text, 'text drift')
+            return
         start = p['start']
         end = start + len(p['after'])
         require(unit['text_revision'] == event and text[start:end] == p['after']
