@@ -14,7 +14,7 @@ This is a research boundary, not a conclusion about legal applicability. Origina
 
 ### Legislation covered
 
-The following acts are in [v1.2.0](https://github.com/bguenther557/eu-law-graph/releases/tag/v1.2.0). Each act appears once, even if the graph contains more than one version or mapping. A citation alone does not count as coverage.
+The following acts are in [v1.2.1](https://github.com/bguenther557/eu-law-graph/releases/tag/v1.2.1). Each act appears once, even if the graph contains more than one version or mapping. A citation alone does not count as coverage.
 
 **Data protection**
 
