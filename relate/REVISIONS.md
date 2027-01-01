@@ -64,6 +64,8 @@ Each row has `schema`, `predecessor`, `action`, `prior`, `proposal`, `sources`, 
 
 For **other** CELEX identifiers use the exact English EUR-Lex `TXT/`, `TXT/HTML/` or `TXT/PDF/` URL with `?uri=CELEX:` and the witnessed CELEX. For originals already listed in `delta.XHTML`, the exact English CELLAR item with the listed file digest is also supported. No domain-wide permission follows. The adapter does not fetch files: independently verify every raw witness, including each notice, and compare its bytes and identity to the submitted bindings. A matching file digest does not authenticate a quotation supplied by a caller.
 
+**Issuer PDFs without a CELEX number.** A relation with an endpoint in an admitted final PDF of the Commission or ENISA can be added, replaced or withdrawn. Set `celex` to the empty string. `official_url` and `source_sha256` must be exactly those of the file that was admitted with the document; any other file, address or invented identifier is refused. A document without an admitted file cannot be corrected this way, and the text of an issuer PDF cannot be corrected at all.
+
 Verify the identified work, expression, language, publication date, legal locator and complete passage against the authentic source. For each notice, check the exact corrected provision and temporal consequence, not only the common act number. A literal substring match alone cannot establish that the correct article or language was selected. If consent, source bytes, structure, legal effect, independent reviews or privacy checks cannot be verified, hold the item.
 
 ### Correcting a pinpoint or parallel transcription
