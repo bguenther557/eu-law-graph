@@ -919,7 +919,7 @@ def _splice(text, edits):
     for e in d.array(edits, 'edits', True):
         d.fields(e, 'start end before_sha256 after', 'edit')
         a, b, new = e['start'], e['end'], e['after']
-        require(type(a) is type(b) is int and at <= a < b <= len(text) and type(new) is str
+        require(type(a) is type(b) is int and (at <= a < b <= len(text) or a == b == 0 and not parts and type(new) is str and new.strip()) and type(new) is str
                 and sha(text[a:b]) == e['before_sha256'] and new != text[a:b], 'correction span')
         parts += [text[at:a], new]
         at = b
@@ -932,12 +932,45 @@ def _plain(text):
     return ' '.join(re.sub(r'<br>|\|', ' ', text).split())
 
 
+# The printed number and words that open a list, such as "3. Education and vocational training:".
+OPENING = re.compile(r'[0-9]{1,2}\. \w[^|<>.;:]*:')
+
+
+def _shift(before, after):
+    """Words that a bundle takes from the end of a unit or puts in front of it: (removed tail, added opening)."""
+    before, after = _plain(before), _plain(after)
+    return (before[len(after):].strip() if (before + ' ').startswith(after + ' ') else None,
+            after[:-len(before)].strip() if after.endswith(' ' + before) else None)
+
+
+def _own_line(before, opening):
+    """An opening starts a line or cell of its own after a finished point. The end of a sentence with a number does not."""
+    words = r'[\s|]+'.join(map(re.escape, opening.split()))
+    return bool(re.search(r'[.;]\s*(?:\||<br>|\n)[\s|]*' + words + r'[\s|]*$', before))
+
+
+def _moved(G, work, bundles):
+    """An opening stored with the preceding point goes to its own point: it leaves one unit and enters one other."""
+    gone, come = Counter(), Counter()
+    for (doc, name), refs in bundles.items():
+        for ref in refs:
+            tail, front = _shift(G.nodes[ref][1]['text'], work.nodes[ref][1]['text'])
+            if tail and OPENING.fullmatch(tail):
+                require(_own_line(G.nodes[ref][1]['text'], tail), 'an opening must stand on its own line')
+                gone[doc, name, tail] += 1
+            if front:
+                come[doc, name, front] += 1
+    require(gone == come, 'an opening must leave one unit and enter another')
+
+
 def _unaffected(text, anchors, edits, result):
     """A confirmed relation stays as it is if no quotation in this unit meets an edit.
 
-    A bundle never changes or moves a word, so only a removed tail can follow a quotation.
+    A bundle never changes a word, so only a removed tail can follow a quotation. The opening of the next point
+    does not belong to this unit and never qualified the quotation.
     """
-    shortened = _plain(text) != _plain(result)
+    tail = _shift(text, result)[0]
+    shortened = bool(tail) and not (OPENING.fullmatch(tail) and _own_line(text, tail))
     for anchor in anchors:
         quote, where = anchor['quote'], parse(anchor['details'])
         a = where.get('char_start')
@@ -967,10 +1000,11 @@ def _unit(G, row, unit, event):
     if bundled:
         require(type(proposal['bundle']) is str and re.fullmatch('[a-z][a-z0-9-]{2,39}', proposal['bundle']), 'bundle')
         result = _splice(text, proposal['edits'])
-        # All code of a web page or table goes, and a tail may go. Words stay as they are and where they are.
-        wording = _plain(result)
-        require(result != text and wording == ' '.join(result.split()) and (_plain(text) + ' ').startswith(wording + ' '),
-                'a bundle removes layout code or a tail only')
+        # All code of a web page or table goes, and a tail may go. The opening of this point may come back from the
+        # preceding unit, see _moved. All other words stay as they are and where they are.
+        tail, front = _shift(text, result)
+        require(result != text and _plain(result) == ' '.join(result.split()) and
+                (tail is not None or front and OPENING.fullmatch(front)), 'a bundle removes layout code or a tail only')
     else:
         old, new, i = proposal['before'], proposal['after'], proposal['start']
         require(type(i) is int and i >= 0 and type(old) is type(new) is str and old.strip() and new.strip()
@@ -1549,8 +1583,13 @@ def _apply(G, rows, op):
                     'incident confirmed assertion needs explicit replacement or withdrawal')
             work.nodes[ref] = ('LegalUnit', result)
             _record(work, row, p, result, event, op, i, len(old) + i)
+    bundles = defaultdict(list)
+    for row, p, _ in events:
+        if row['action'] in TEXT and 'edits' in row['proposal']:
+            bundles[p['doc'], row['proposal']['bundle']].append(p['uid'])
+    _moved(G, work, bundles)
     _overlaps(G, work, {p['uid']: _overlap_binding(row) for row, p, _ in events if row['action'] in TEXT},
-              {p['uid'] for row, p, _ in events if row['action'] in TEXT and 'edits' in row['proposal']})
+              set().union(*bundles.values()))
     work.edges = [edge for edge in work.edges if not (edge[1] == 'CANONICAL_RELATION' and
                                                       edge[3]['revision'] in retiring)]
     index = _index(G, retiring)
