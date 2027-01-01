@@ -38,10 +38,13 @@ def baseline_policy():
     g.require(g.sha(b)=='5a55eaa13f2e87d88e90ca20f6bd302afad0c4f3ce37cd2364e2ec67c4c85007','baseline vocabulary drift')
     return g.parse(b)
 
-def policy(G,manifest):
+def policy(G,manifest,admitted=()):
+    """Supporting German statutes is no new class of law. The first admitted statute is."""
     import delta
-    spec=sorted([g.enc([k,kind]) for k,kinds in delta.FAMILIES.items() for kind in kinds.split()] + [g.enc([k,s,t,kind]) for k,(s,t,kinds) in delta.LOCAL_RULES.items() for kind in kinds.split()]+[g.enc(['role',role]) for role in delta.REFERENCE_ROLES])
-    contract={'classes':['eu-legislation','eu-guidance','judgment'],'rules':spec,'units':sorted(SUBSTANTIVE),'structural':sorted(STRUCTURE),'inverse':delta.INVERSE,'symmetric':sorted(delta.SYMMETRIC)}
+    docs=[p['doc'] for l,p in G.nodes.values() if l=='LegalExpression'] if G else []
+    statutes=any(delta.federal(key) for key in (*docs,*admitted))
+    spec=sorted([g.enc([k,kind]) for k,kinds in delta.FAMILIES.items() if k!='national' or statutes for kind in kinds.split()] + [g.enc([k,s,t,kind]) for k,(s,t,kinds) in delta.LOCAL_RULES.items() for kind in kinds.split()]+[g.enc(['role',role]) for role in delta.REFERENCE_ROLES])
+    contract={'classes':['eu-legislation','eu-guidance','judgment']+['german-federal-statute']*statutes,'rules':spec,'units':sorted(SUBSTANTIVE),'structural':sorted(STRUCTURE),'inverse':delta.INVERSE,'symmetric':sorted(delta.SYMMETRIC)}
     if g.sha(g.enc(manifest)+'\n')==BASE_MANIFEST:
         info=dict(version='1.0.0',ontology=baseline_policy())
     else:

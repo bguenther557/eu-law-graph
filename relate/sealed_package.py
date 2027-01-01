@@ -114,7 +114,8 @@ def _member(replay, member, artifact, record):
             origin = f'o:{artifact}:/instrument/{group}/{i}'
             g.require(record['origin'] == origin and record['doc'] == member['document_key']
                       and record['local'] == unit['id'] and record['type'] == unit['type']
-                      and record['text'] == unit['text'] and record['locator'] == unit['locator'],
+                      and record['text'] == unit['text'] and record['locator'] == unit['locator']
+                      and all(g.parse(record['details']).get(k) == unit[k] for k in successor.STATUTE if k in unit),
                       'member unit drift')
     for group, rows in (('instrument/canonical_edges', instrument['canonical_edges']),
                         ('cross/edges', member['cross']['edges'])):
@@ -190,7 +191,7 @@ def _recover(db, graph, manifest, req, candidate):
                       for label, row in previous.nodes.values()), 'run already released')
     for event in edits:
         revisions._validate(previous, event['request'], req['predecessor'])
-    version, level, contract = versioning.policy(previous, manifest)
+    version, level, contract = versioning.policy(previous, manifest, [x['document_key'] for x in details['documents']])
     measured = versioning.measure(versioning.inventory(previous), versioning.inventory(graph),
                                   version, level, consolidated=versioning.consolidated(graph, req['revisions']))
     g.require(_enc(details['ontology']) == _enc(contract) and _enc(details['delta']) == _enc(measured)

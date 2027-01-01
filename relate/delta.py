@@ -136,6 +136,24 @@ def commission(key):
     return type(key) is str and key != LEGACY_GUIDE and _COMMISSION.fullmatch(key) is not None
 
 
+# German federal statutes in the consolidated edition of the Federal Ministry of Justice.
+# Closed list: slug -> document number of the service, official abbreviation, date of issue,
+# date of promulgation, first promulgation. A later wording of an admitted statute is no new work.
+GII = 'https://www.gesetze-im-internet.de/'
+FEDERAL = {
+    'bsig_2025': ('BJNR12D0B0025', 'BSIG', '2025-12-02', '2025-12-05', 'BGBl. 2025 I Nr. 301'),
+    'bdsg_2018': ('BJNR209710017', 'BDSG', '2017-06-30', '2017-07-05', 'BGBl. I 2017 S. 2097'),
+    'tkg_2021': ('BJNR185810021', 'TKG', '2021-06-23', '2021-06-28', 'BGBl. I 2021 S. 1858'),
+}
+_STATUTE = re.compile(r'gii:([a-z0-9]+(?:[_-][a-z0-9]+)*)(?:@([0-9]{4}-[0-9]{2}-[0-9]{2}):deu)?')
+
+
+def federal(key):
+    """(slug, date of the wording) of a listed statute, otherwise None."""
+    m = _STATUTE.fullmatch(key) if type(key) is str else None
+    return m.groups() if m and m[1] in FEDERAL and m[2] else None
+
+
 def pdf_key(key):
     """Reserved issuer-PDF namespace, including unsupported spellings. Never normalize a key."""
     return type(key) is str and ('-guidance:' in key.casefold()
@@ -219,6 +237,8 @@ _CELLAR_ITEM = re.compile(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.(?!0000
 
 def _oj_media(key, url):
     """Return the required new-edition profile; an opaque CELLAR slot is not a language."""
+    if federal(key):
+        return 'application/zip'
     if type(url) is not str:
         return None
     if url.startswith(CELLAR):
@@ -326,6 +346,9 @@ def date(value):
 def expression(key):
     if key in FINAL_GUIDANCE or commission(key):
         return None, 'en'
+    if federal(key):
+        require(date(federal(key)[1]) >= date(FEDERAL[federal(key)[0]][3]), 'expression')
+        return None, 'de'
     result = DOCUMENT.fullmatch(key)
     require(result, 'expression')
     celex, edition, language = result.groups()
@@ -345,6 +368,9 @@ def expression(key):
 
 def official(key, url):
     celex, lang = expression(key)
+    if federal(key):
+        require(url == GII + federal(key)[0] + '/xml.zip', 'official_url: federal statute')
+        return
     if key in FINAL_GUIDANCE:
         require(url == FINAL_GUIDANCE[key][0], 'official_url: final PDF')
         return
@@ -378,7 +404,7 @@ CITATION_URL = re.compile(
     r'|https://eur-lex\.europa\.eu/legal-content/([A-Z]{2})/TXT/(?:HTML/|PDF/)?\?uri=CELEX:'
     r'([0356][0-9]{4}[A-Z]{1,2}[0-9]{4,5}(?:\([0-9]{2}\)|-[0-9]{8})?)'
     r'|https://www\.enisa\.europa\.eu/publications/nis2-technical-implementation-guidance'
-    r")(?![\w/])(?=[)\]>\"'’”]*[.,;:]?(?:\s|$))")
+    r")(?![\w/])(?=[)\]>\"'’”.,;:]{0,6}(?:\s|$))")  # an amending act prints ).’; after the reference
 VERBATIM = frozenset(('text', 'quote', 'quote_verbatim', 'source_quote', 'target_quote'))
 
 
@@ -581,6 +607,56 @@ NODE_IDS = {'recital': r'recital-[0-9]+[a-z]?', 'article_paragraph': r'article-A
             'annex_point': r'annex-[A-Za-z0-9_.-]+', 'heading': r'heading-[A-Za-z0-9_.-]+'}
 
 
+# Section, subsection and numbered definition are units, so are the numbered rows of an annex.
+# Two sections in force under one number both carry the serial of their official norm number.
+_NO = '[1-9][0-9]*[a-z]*'
+FEDERAL_IDS = {'article_paragraph': rf'par-{_NO}(?:-ne[0-9]{{4}})?(?:-abs-{_NO})?(?:-nr-{_NO})?',
+               'annex_point': rf'annex-{_NO}-nr-{_NO}(?:\.{_NO})*', 'heading': NODE_IDS['heading']}
+_CITE = dict(par='§', annex='Anlage', abs='Abs.', s='Satz', nr='Nr.', bst='Buchst.', dbst='Doppelbuchst.')
+_STEP = re.compile(r'(?:^|-)(par|annex|abs|s|nr|bst|dbst)-([0-9a-z.]+)')
+_BELOW = re.compile(r'((?:s|nr|bst|dbst)-[0-9a-z]+(?:-(?:s|nr|bst|dbst)-[0-9a-z]+)*)@([0-9]+)-([0-9]+)')
+
+
+def cite(key, local):
+    """Usual German citation of an address: par-30-abs-2-s-2-nr-4 -> § 30 Abs. 2 Satz 2 Nr. 4 BSIG."""
+    return ' '.join(f'{_CITE[k]} {v}' for k, v in _STEP.findall(local)) + ' ' + FEDERAL[federal(key)[0]][1]
+
+
+def segments(text, spec):
+    """Sentences, numbers and letters below a unit: address -> (start, end) in its text.
+
+    The text is stored once. Numbers and letters are printed, sentences are counted.
+    """
+    found, last = {}, {}
+    for item in spec.split(' ') if spec else ():
+        m = _BELOW.fullmatch(item)
+        require(m, 'segment syntax')
+        name, a, b = m[1], int(m[2]), int(m[3])
+        above, kind, number = re.fullmatch('(?:(.+)-)?(s|nr|bst|dbst)-([0-9a-z]+)', name).groups()
+        low, high = found[above] if above else (0, len(text))
+        require(name not in found and low <= a < b <= high, 'segment range')
+        part, before = text[a:b], last.get(above)
+        if kind == 's':
+            n = before[1] + 1 if before else 1
+            require(number == str(n) and (not before or before[0] == 's' and before[2] < a) and
+                    not text[before[2] if before else low:a].strip(), 'sentence count')
+        else:
+            require(re.match(re.escape(number + ('.' if kind == 'nr' else ')')) + r'\s', part) and
+                    (a == 0 or text[a - 1].isspace()) and
+                    (not before or before[0] == kind and before[2] <= a), 'printed number')
+        found[name], last[above] = (a, b), (kind, int(number) if kind == 's' else number, b)
+    for above, (kind, n, end) in last.items():
+        if kind == 's':
+            require(n > 1 and not text[end:found[above][1] if above else len(text)].strip(), 'sentence count')
+    return found
+
+
+def pinpoint(text, spec, start, end):
+    """Deepest address that contains the passage, or an empty string."""
+    hits = [(b - a, name) for name, (a, b) in segments(text, spec).items() if a <= start and end <= b]
+    return min(hits)[1] if hits else ''
+
+
 def array(value, context, nonempty=False):
     require(type(value) is list and (not nonempty or value), context + ': list')
     return value
@@ -720,9 +796,12 @@ def _bind_manifestation(r, media):
         require(ledger['schema'] == 'eu-legal-to-json/source-attribution@1.0'
                 and len(array(ledger['records'], 'manifestation')) == 1, 'manifestation ledger')
         src = ledger['records'][0]
-        fields(src, 'id provider official_url source_sha256 verified_on notice manifestation', 'official source')
-        require(meta['document_key'] == key and meta['celex'] == code and lang == meta['akn4eu_frbr_language'] == 'en'
-                and src['id'] == 'official' and src['provider'] == 'European Union'
+        statute = federal(key)
+        fields(src, 'id provider official_url source_sha256 verified_on notice manifestation' +
+               (' consolidation' if statute else ''), 'official source')
+        require(meta['document_key'] == key and meta['celex'] == code
+                and lang == meta['akn4eu_frbr_language'] == ('de' if statute else 'en')
+                and src['id'] == 'official' and src['provider'] == (BMJ if statute else 'European Union')
                 and src['official_url'] == r['official_url'] and src['source_sha256'] == r['source_sha256'],
                 'manifestation identity')
         adopted, published, verified = date(meta['document_date']), _published(meta), date(src['verified_on'])
@@ -730,7 +809,9 @@ def _bind_manifestation(r, media):
                 'manifestation dates')
         prose(meta['document'], 'document')
         prose(src['notice'], 'attribution notice')
-        if code is None:
+        if statute:
+            _consolidation(meta, src, statute)
+        elif code is None:
             require(meta['akn4eu_root_element'] == 'doc' and meta['akn4eu_document_name'] == 'COMMUNIC'
                     and meta['akn4eu_frbrprescriptive'] is False
                     and date(meta['document_date']).year == int(_COMMISSION.fullmatch(key)[1]),
@@ -754,6 +835,23 @@ def _bind_manifestation(r, media):
                 'manifestation commitment')
     except (TypeError, KeyError, AttributeError, IndexError) as exc:
         raise ValueError('malformed manifestation') from exc
+
+
+BMJ = 'Federal Ministry of Justice and Consumer Protection and Federal Office of Justice, Germany'
+
+
+def _consolidation(meta, src, statute):
+    """Bind the wording to the act, to the build of the service and to the day on which it was in force."""
+    slug, day = statute
+    number, _, issued, promulgated, gazette = FEDERAL[slug]
+    record = src['consolidation']
+    fields(record, 'document_number build_date in_force_on promulgation status', 'consolidation')
+    require((record['document_number'], record['in_force_on'], record['promulgation']) == (number, day, gazette)
+            and (meta['document_date'], meta['publication_date']) == (issued, promulgated), 'statute identity')
+    require(date(promulgated) <= date(record['build_date']) <= date(day) <= date(src['verified_on']), 'statute dates')
+    prose(record['status'], 'consolidation status')
+    require(meta['akn4eu_root_element'] == 'act' and meta['akn4eu_document_name'] == 'FEDERAL_STATUTE'
+            and meta['akn4eu_frbrprescriptive'] is True, 'statute metadata')
 
 
 def _published(meta):
@@ -780,7 +878,7 @@ def validate_attributions(r):
         _bind_manifestation(r, media)
     else:
         fields(src, 'id provider official_url source_sha256 verified_on notice', 'attribution')
-    provider = 'European Union Agency for Cybersecurity' if key == ENISA else 'European Union'
+    provider = 'European Union Agency for Cybersecurity' if key == ENISA else BMJ if federal(key) else 'European Union'
     require(src['id'] == 'official' and src['provider'] == provider and src['official_url'] == r['official_url']
             and src['source_sha256'] == r['source_sha256'] and date(src['verified_on']) >= date(meta['document_date'])
             and (published is None or date(src['verified_on']) >= published), 'source attribution')
@@ -791,8 +889,11 @@ def metadata(r, *, draft=False):
     bind_pdf_source(r['document_key'], r['official_url'], r['source_sha256'])
     inst, key = r['instrument'], r['document_key']
     celex, lang = expression(key)
-    guide = celex is None or celex.startswith('5')
-    if celex is None:
+    statute = federal(key)
+    guide = not statute and (celex is None or celex.startswith('5'))
+    if statute:
+        names = ('FEDERAL_STATUTE',)
+    elif celex is None:
         names = ('REPORT',) if key == ENISA else ('COMMUNIC',)
     else:
         names = ('NOTICE', 'COMMUNIC') if guide else ACT_TYPES[celex[5]]
@@ -818,7 +919,7 @@ def metadata(r, *, draft=False):
     published = _published(meta)
     adopted = date(meta['document_date'])
     require(published is None or adopted <= published, 'chronology')
-    if celex is None:
+    if celex is None:  # the dates of a statute are bound with its manifestation
         if key in FINAL_GUIDANCE:
             require(meta['document_date'] == FINAL_GUIDANCE[key][2] and
                     (key != ENISA or meta['publication_date'] == meta['document_date']), 'final guidance date')
@@ -842,12 +943,16 @@ UNNUMBERED = r'guidance-unnumbered-(?:(?!000)[0-9]{3}|[1-9][0-9]{3,})'
 def inventory(r, *, draft=False):
     guide = metadata(r, draft=draft)
     inst, key = r['instrument'], r['document_key']
+    statute = federal(key)
+    require(not statute or not inst['case_law'], 'judgments on a statute need their own profile')
+    ids = FEDERAL_IDS if statute else NODE_IDS
+    place = 'norm_number segments applicability' if statute else 'source_page_start source_page_end'
     nodes, decisions_seen = {}, set()
     for group in ('nodes', 'headings', 'case_law'):
         for node in array(inst[group], group, group == 'nodes'):
             point = guide and group == 'nodes'
-            fields(node, 'id type canonical_ref text text_sha256 locator source_page_start source_page_end '
-                   'section_path outbound_relations inbound_relations' +
+            fields(node, 'id type canonical_ref text text_sha256 locator section_path outbound_relations '
+                   'inbound_relations ' + place +
                    (' semantic_type guidance_point_number' if point else ' decision' if group == 'case_law' else ''), 'node')
             local, kind = node['id'], node['type']
             require(local not in nodes, 'duplicate node')
@@ -864,15 +969,22 @@ def inventory(r, *, draft=False):
                     require(kind == 'article_paragraph' and type(n) is int and n > 0
                             and local == f'guidance-point-{n:03d}', 'guidance point')
             else:
-                require(kind in NODE_IDS and re.fullmatch(NODE_IDS[kind], local)
+                require(kind in ids and re.fullmatch(ids[kind], local)
                         and (group == 'headings') == (kind == 'heading'), 'node type')
             text = node['text']
             require(type(text) is str and text.strip() and node['text_sha256'] == sha(text), 'node text')
-            a, b = node['source_page_start'], node['source_page_end']
-            require(type(a) is type(b) is int and 1 <= a <= b, 'node page')
+            if statute:
+                _statute_unit(key, node)
+            else:
+                a, b = node['source_page_start'], node['source_page_end']
+                require(type(a) is type(b) is int and 1 <= a <= b, 'node page')
             prose(node['locator'], 'locator')
             strings(node['section_path'], 'section path')
             nodes[local] = node
+    if statute:
+        _one_norm_per_number(nodes)
+        require(not any(f'{local}-{name}' in nodes for local, node in nodes.items()
+                        for name in segments(node['text'], node['segments'])), 'address used twice')
     parents = {}
     for e in array(inst['structural_edges'], 'structure'):
         fields(e, 'source target relation reasoning', 'structure')
@@ -898,6 +1010,40 @@ def inventory(r, *, draft=False):
         accounted.add(item['source'])
     require(accounted == {k for k, v in nodes.items() if v['type'] != 'heading'}, 'absence coverage')
     return nodes
+
+
+def _statute_unit(key, node):
+    """Official norm number, usual citation and the addresses below the unit."""
+    local, number = node['id'], node['norm_number']
+    require(type(number) is str and re.fullmatch(FEDERAL[federal(key)[0]][0] + r'(?:BJN[EG][0-9]{9})?', number),
+            'norm number')
+    require(type(node['segments']) is str, 'segment syntax')
+    segments(node['text'], node['segments'])
+    # A transitional rule can keep an earlier wording in force. The reader must see that with the text.
+    # It names the day of the wording, so that it stays true when the law moves on.
+    note = node['applicability']
+    require(note == '' or prose(note, 'applicability') and re.match(f'As of {federal(key)[1]}: \\S', note), 'applicability')
+    if node['type'] == 'heading':
+        require(not node['segments'], 'heading segments')
+        return
+    serial = re.search('-ne([0-9]{4})', local)
+    title = ' [' + re.sub(r'^§ \S+ ', '', node['section_path'][-1]) + ']' if serial else ''
+    require(node['locator'] == cite(key, local) + title and
+            (not serial or number[-9:-5] == serial[1]), 'statute citation')
+
+
+def _one_norm_per_number(nodes):
+    """Two norms can be in force under one section number. Neither may take the plain address."""
+    norms, numbers = {}, {}
+    for local, node in nodes.items():
+        m = re.match(rf'(par-{_NO})(-ne[0-9]{{4}})?(?=-|$)', local)
+        if m:
+            norms.setdefault(m[1], {}).setdefault(m[2], set()).add(node['norm_number'])
+            require(numbers.setdefault(node['norm_number'], m[0]) == m[0], 'one norm under two section numbers')
+            require(local != m[0] or not any(x.startswith(m[0] + '-abs-') for x in nodes), 'section and its subsections')
+    for by_serial in norms.values():
+        require(all(len(n) == 1 for n in by_serial.values()) and (None not in by_serial or len(by_serial) == 1),
+                'two norms under one section number')
 
 
 LOCAL_RULES = {
@@ -1028,18 +1174,24 @@ FAMILIES = {
     'analytical': ('scope_overlaps_with requirement_corresponds_to complements co_applies_with '
                    'control_evidence_relevant_to potentially_conflicts_with'),
     'terminological': 'concept_maps_to broader_than narrower_than partially_overlaps_with not_equivalent_to',
+    # Statute to directive; statute to regulation: mandate carried out or supplemented, option used.
+    'national': 'transposes implements_regulation exercises_opening_clause',
 }
 SYMMETRIC = {'scope_overlaps_with', 'requirement_corresponds_to', 'co_applies_with',
              'potentially_conflicts_with', 'partially_overlaps_with', 'not_equivalent_to'}
 REFERENCE_ROLES = ('scope_condition classification_condition evidence_requirement procedure '
                    'complementary_assessment definition authority exception_condition').split()
 DISCLAIMER = 'No compliance, equivalence, displacement or priority is asserted.'
+NATIONAL_DISCLAIMER = 'No complete or correct transposition, implementation or use of an opening clause is asserted.'
+COMPARISONS = ('analytical', 'terminological', 'national')
 
 
 def work(doc):
     if doc == LEGACY_GUIDE:
         return CRA_OJ
     if doc in FINAL_GUIDANCE or commission(doc):
+        return doc.split('@')[0]
+    if federal(doc):
         return doc.split('@')[0]
     code = expression(doc)[0]
     return '3'+code[1:].split('-')[0] if code[0] == '0' else code
@@ -1055,6 +1207,11 @@ def endpoint(ep, registry, texts):
         require(re.fullmatch('guidance-point-[0-9]+', local) or re.fullmatch(UNNUMBERED, local) or
                 re.fullmatch(NODE_IDS['annex_point'], local), 'guidance endpoint')
         return 'guidance'
+    if federal(doc):
+        for kind in ('article_paragraph', 'annex_point'):
+            if re.fullmatch(FEDERAL_IDS[kind], local):
+                return kind
+        raise ValueError('unsupported endpoint type')
     for kind in ('article_paragraph','recital','annex_point'):
         if re.fullmatch(NODE_IDS[kind], local):
             return kind
@@ -1084,7 +1241,17 @@ def cross_anchor(a, ep, role, texts, locators):
 def cross_semantics(e, source_kind, target_kind, *, draft=False):
     family, relation = e['relation_family'], e['relation']
     require(family in FAMILIES and relation in FAMILIES[family].split(), 'cross family')
-    comparison = family in ('analytical','terminological')
+    comparison = family in COMPARISONS
+    left, right = (federal(e[k]['document_key']) for k in ('source', 'target'))
+    if family == 'national':
+        act = None if right else expression(e['target']['document_key'])[0]
+        require(left and act and target_kind in ('article_paragraph', 'annex_point') and
+                act[5] == ('L' if relation == 'transposes' else 'R'), 'national measure')
+    elif left and not right:  # an EU formality does not describe a national measure
+        require(relation not in ('implements', 'delegated_under', 'has_legal_basis_in', 'amends', 'repeals'),
+                'national measure')
+    elif right and not left:
+        require(comparison, 'EU reference to a national statute')
     extra = ''
     if comparison:
         extra = (' bridge_proposition comparison_dimensions counterevidence_search residual_differences '
@@ -1113,7 +1280,8 @@ def cross_semantics(e, source_kind, target_kind, *, draft=False):
         strings(e['comparison_dimensions'], 'dimensions', True)
         prose(e['counterevidence_search'], 'counterevidence')
         strings(e['residual_differences'], 'residual differences', True)
-        require(e['no_legal_effect_disclaimer'] == DISCLAIMER, 'disclaimer')
+        require(e['no_legal_effect_disclaimer'] == (NATIONAL_DISCLAIMER if family == 'national' else DISCLAIMER),
+                'disclaimer')
         mode, effect = 'analytical', 'none_asserted'
         roles = 'analytical_source', 'analytical_target'
     else:
@@ -1189,7 +1357,7 @@ def cross_audit(cross, key, docs, texts, locators, ids):
     for e in cross['edges']:
         left, right = e['source']['document_key'], e['target']['document_key']
         pair = expected[tuple(sorted((left, right)))]
-        lane = {'analytical':'implicit','terminological':'terminological'}.get(
+        lane = {'analytical':'implicit','national':'implicit','terminological':'terminological'}.get(
             e['relation_family'], 'explicit_forward' if left < right else 'explicit_reverse')
         pair['accepted'].append(e['edge_id'])
         pair[lane].append(e['edge_id'])
@@ -1216,7 +1384,11 @@ def cross_audit(cross, key, docs, texts, locators, ids):
                 right = item['target_document_key']
                 prose(item['target_locator'], 'target locator')
                 if right not in docs:
-                    expression(right)
+                    other = _STATUTE.fullmatch(right)  # a statute cites others in their current wording: no edition
+                    if federal(key) and other:
+                        require(other[1] not in FEDERAL and not other[2], 'outside statute')
+                    else:
+                        expression(right)
                     require(left == key and item['disposition'] == 'outside_corpus', 'outside disposition')
                     continue
                 require(item['disposition'] in ('target_unit_absent','target_ambiguous','identity_unproven'), 'disposition')

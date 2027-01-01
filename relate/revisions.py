@@ -619,7 +619,7 @@ def subject(row):
 
 
 def _public(row):
-    d.public_json(row)
+    d.public_json(row, change_evidence=True)  # official references printed in a quoted passage
     value = enc(row)
     for _ in range(4):
         value = unicodedata.normalize('NFKC', value)
@@ -693,7 +693,7 @@ def _origin_media(G, row, proof):
         return False
     unit = G.nodes[proof['prior']['uid']][1]
     origin = _MEDIA_UNIT.fullmatch(unit['origin'])
-    admitted = (origin and unit['doc'].startswith('celex:') and
+    admitted = (origin and (unit['doc'].startswith('celex:') or d.federal(unit['doc'])) and
                 'o:' + origin[1] + ':' + _CREDIT + '/manifestation' in G.nodes)
     route = _link_media(row, proof)
     require(not admitted or route, 'displaced admitted OJ witness')
@@ -719,11 +719,11 @@ def _frozen_media(G, row, proof, u, projection, replay=None):
     credit = g.at(member, _CREDIT)
     url, h = member['official_url'], member['source_sha256']
     require((proof['official_url'], proof['source_sha256'], proof['published_on'], proof['celex']) ==
-            (url, h, meta['publication_date'], meta['celex']), 'admitted OJ identity')
+            (url, h, meta['publication_date'], meta['celex'] or ''), 'admitted OJ identity')
     expr = replay.node('LegalExpression', 'expr:' + doc)
     src = g.occ(desc, _CREDIT)
     mid = 'meta:' + src
-    require(expr['doc'] == doc and not expr['derived'] and expr['language'] == 'eng' and
+    require(expr['doc'] == doc and not expr['derived'] and expr['language'] == doc.rsplit(':', 1)[1] and
             expr['celex'] == u['celex'] and replay.node('SourceManifestation', mid) ==
             dict(uid=mid, origin=src, url=url, sha256=h, details=enc(credit)), 'OJ manifestation')
     replay.links(expr['uid'], 'MANIFESTATION', [mid], 'OJ expression source')
@@ -750,7 +750,7 @@ def _frozen_media(G, row, proof, u, projection, replay=None):
         bound = projection.setdefault(doc, dict(date=admissions[0], metadata=fields, units={}))
         require(bound['date'] == admissions[0] and bound['metadata'] == fields, 'conflicting OJ admissions')
         bound['units'][ref] = dict(prior=prior(G, ref), id=node['id'], locator=node['locator'],
-                                   first=node['source_page_start'], last=node['source_page_end'])
+                                   first=node.get('source_page_start'), last=node.get('source_page_end'))
 
 
 def review_media(G, rows):
@@ -822,12 +822,13 @@ def _source(G, row, proof, ref, *, notice=False, projection=None, replay=None):
     # Only this alternative occurrence can cite the underlying English OJ.
     # Its graph address and all relation endpoints remain unmodified.
     identity = doc.removesuffix('~alternative') if scoped and ref == _ALTERNATE else doc
-    require(ref.startswith(doc + '/') and identity.endswith(':eng') and not u.get('ecli') and
+    statute = d.federal(doc)
+    require(ref.startswith(doc + '/') and (identity.endswith(':eng') or statute) and not u.get('ecli') and
             u['type'] not in ('judicial_decision', 'case_law'), 'unsupported text expression')
     base, lang = d.expression(identity)
-    require(lang == 'en' and (base or '') == u['celex'] and (not base or pub.year >= int(base[1:5])),
-            'expression identity')
-    require(base or not notice and _admitted_pdf(G, doc, proof), 'admitted PDF')
+    require(lang == ('de' if statute else 'en') and (base or '') == u['celex'] and
+            (not base or pub.year >= int(base[1:5])), 'expression identity')
+    require(base or not notice and (statute or _admitted_pdf(G, doc, proof)), 'admitted PDF')
     if notice:
         require(re.fullmatch(re.escape(base) + r'R\((?!00\))[0-9]{2}\)', code), 'corrigendum identity')
     else:
@@ -912,20 +913,69 @@ def _locator(G, row, unit, event):
                 locator_revision=event, locator_as_of=row['as_of'], locator_source_celex=unit['celex'])
 
 
+def _splice(text, edits):
+    """Apply ordered edits. The removed wording is bound by digest; the preceding snapshot keeps it."""
+    parts, at = [], 0
+    for e in d.array(edits, 'edits', True):
+        d.fields(e, 'start end before_sha256 after', 'edit')
+        a, b, new = e['start'], e['end'], e['after']
+        require(type(a) is type(b) is int and at <= a < b <= len(text) and type(new) is str
+                and sha(text[a:b]) == e['before_sha256'] and new != text[a:b], 'correction span')
+        parts += [text[at:a], new]
+        at = b
+    return ''.join(parts) + text[at:]
+
+
+def _plain(text):
+    """The wording without link code, table code and line structure."""
+    text = re.sub(r'\[((?:[^\[\]\\]|\\.)*)\]\(https?://[^)\s]+\)', r'\1', text).replace('\\*', '*')
+    return ' '.join(re.sub(r'<br>|\|', ' ', text).split())
+
+
+def _unaffected(text, anchors, edits, result):
+    """A confirmed relation stays as it is if no quotation in this unit meets an edit.
+
+    A bundle never changes or moves a word, so only a removed tail can follow a quotation.
+    """
+    shortened = _plain(text) != _plain(result)
+    for anchor in anchors:
+        quote, where = anchor['quote'], parse(anchor['details'])
+        a = where.get('char_start')
+        spans = ([(a, where['char_end'])] if a is not None and text[a:where['char_end']] == quote else
+                 [m.span() for m in re.finditer(re.escape(quote), text)])
+        if not spans or text.count(quote) != result.count(quote) or any(
+                a < e['end'] and e['start'] < b for a, b in spans for e in edits):
+            return False
+        last = result.rfind(quote) + len(quote)
+        if shortened and not re.search(r'\w', result[last:]):
+            return False
+    return True
+
+
 def _unit(G, row, unit, event):
     proposal = row['proposal']
     locator = row['action'] == 'locator_correction'
-    d.fields(proposal, ('field' if locator else 'start') + ' before after incident application', 'unit correction')
+    bundled = row['action'] == 'source_correction' and 'edits' in proposal
+    d.fields(proposal, ('edits bundle' if bundled else ('field' if locator else 'start') + ' before after')
+             + ' incident application', 'unit correction')
     ref = unit['uid']
     require('@oj:eng' in unit['doc'], 'only the exact OJ expression can be corrected')
     d.prose(proposal['application'], 'temporal limits')
     if locator:
         return _locator(G, row, unit, event)
-    old, new, i = proposal['before'], proposal['after'], proposal['start']
     text = unit['text']
-    require(type(i) is int and i >= 0 and type(old) is type(new) is str and old.strip() and new.strip()
-            and old != new and text[i:i+len(old)] == old, 'correction span')
-    result = text[:i] + new + text[i+len(old):]
+    if bundled:
+        require(type(proposal['bundle']) is str and re.fullmatch('[a-z][a-z0-9-]{2,39}', proposal['bundle']), 'bundle')
+        result = _splice(text, proposal['edits'])
+        # All code of a web page or table goes, and a tail may go. Words stay as they are and where they are.
+        wording = _plain(result)
+        require(result != text and wording == ' '.join(result.split()) and (_plain(text) + ' ').startswith(wording + ' '),
+                'a bundle removes layout code or a tail only')
+    else:
+        old, new, i = proposal['before'], proposal['after'], proposal['start']
+        require(type(i) is int and i >= 0 and type(old) is type(new) is str and old.strip() and new.strip()
+                and old != new and text[i:i+len(old)] == old, 'correction span')
+        result = text[:i] + new + text[i+len(old):]
     notice = row['action'] == 'corrigendum'
     sources = d.array(row['sources'], 'text witnesses')
     require(len(sources) == (2 if notice else 1), 'text witness count')
@@ -1194,7 +1244,7 @@ def _layout(text):
     return re.sub(r'\( *([0-9]+) *\)', r'(\1)', ' '.join(text.split()))
 
 
-def _overlaps(G, work, changed):
+def _overlaps(G, work, changed, bundled=frozenset()):
     """Check every stored copy along PART_OF, including numeric call spacing."""
     if not changed:
         return
@@ -1224,6 +1274,12 @@ def _overlaps(G, work, changed):
                 continue
             current = work.nodes[child][1]['text']
             pair = (previous, current, G.nodes[parent][1]['text'], work.nodes[parent][1]['text'])
+            if child in bundled or parent in bundled:
+                # Copies can differ in code. A tail removed from one copy must be gone from the other.
+                old, new, enclosing, result = (_layout(_plain(x)) for x in pair)
+                require(not old or old not in enclosing or
+                        (enclosing.replace(old, new) == result if old != new else
+                         result.count(old) == enclosing.count(old)), 'unreconciled overlapping text')
             # Layout comparison is additive: never waive an exact-copy mismatch.
             for old, new, enclosing, result in (pair, tuple(map(_layout, pair))):
                 if not old or old not in enclosing:
@@ -1233,8 +1289,9 @@ def _overlaps(G, work, changed):
                     require(parent in changed and child in changed and changed[parent] == changed[child],
                             'inconsistent overlap provenance')
                     # A second, pre-existing occurrence of the new wording is not
-                    # evidence that the old copy was corrected in place.
-                    require(enclosing.replace(old, new) == result, 'misplaced overlapping text')
+                    # evidence that the old copy was corrected in place. A bundle can
+                    # correct several copies and the code between them, but moves no word.
+                    require(parent in bundled or enclosing.replace(old, new) == result, 'misplaced overlapping text')
 
 
 def _support_stage(desc, previous):
@@ -1473,7 +1530,11 @@ def _apply(G, rows, op):
     # Copy on write. Even the last rejected row leaves the caller's graph untouched.
     work = g.Graph()
     work.nodes, work.edges = G.nodes.copy(), G.edges.copy()
-    incidence = _incidence(G)
+    incidence, quoted = _incidence(G), defaultdict(list)
+    if any(row['action'] in TEXT and 'edits' in row['proposal'] for row, _, _ in events):
+        for s, kind, t, _ in G.edges:
+            if kind == 'ANCHORS_IN':
+                quoted[G.nodes[s][1]['revision'], t].append(G.nodes[s][1])
     for i, (row, p, event) in enumerate(events):
         if row['action'] == MAPPING:
             _project_mapping(work, row, event, op, i, len(old) + i)
@@ -1481,13 +1542,15 @@ def _apply(G, rows, op):
             ref = p['uid']
             affected = incidence[ref]
             require(row['proposal']['incident'] == [prior(G, x) for x in sorted(affected)], 'incident inventory')
-            require(all(x in retiring or G.nodes[x][1]['status'] != 'confirmed' for x in affected),
-                    'incident confirmed assertion needs explicit replacement or withdrawal')
             result = _unit(G, row, p, event)
+            edits = row['proposal'].get('edits')
+            require(all(x in retiring or G.nodes[x][1]['status'] != 'confirmed' or
+                        edits and _unaffected(p['text'], quoted[x, ref], edits, result['text']) for x in affected),
+                    'incident confirmed assertion needs explicit replacement or withdrawal')
             work.nodes[ref] = ('LegalUnit', result)
             _record(work, row, p, result, event, op, i, len(old) + i)
-    _overlaps(G, work, {p['uid']: _overlap_binding(row)
-                        for row, p, _ in events if row['action'] in TEXT})
+    _overlaps(G, work, {p['uid']: _overlap_binding(row) for row, p, _ in events if row['action'] in TEXT},
+              {p['uid'] for row, p, _ in events if row['action'] in TEXT and 'edits' in row['proposal']})
     work.edges = [edge for edge in work.edges if not (edge[1] == 'CANONICAL_RELATION' and
                                                       edge[3]['revision'] in retiring)]
     index = _index(G, retiring)

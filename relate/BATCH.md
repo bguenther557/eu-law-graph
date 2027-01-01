@@ -14,7 +14,7 @@ Use the **highest** applicable tier against the active predecessor, once per bat
 - **Minor:** a compatible ontology extension, positive node growth up to and including 100%, or, without new nodes, additions exceeding half of the previous confirmed edges. Reset patch to zero.
 - **Patch:** corrections, removals, other lint fixes, or additions up to and including half of the previous confirmed edges without new nodes. Merely running checks is not a change.
 
-Integer comparisons avoid rounding. A positive increase from zero exceeds the respective threshold. The maintained vocabulary includes EU legislation, guidance and judgments. Enabling another identification format for an existing class is not the addition of a new class of law. Schema maintainers must update the versioned ontology inventory and review compatibility before enabling new vocabulary; unknown unit classes fail closed. Inspect `changes_since` on the direct predecessor for the inventories, actual delta, review hashes and member bindings.
+Integer comparisons avoid rounding. A positive increase from zero exceeds the respective threshold. The maintained vocabulary includes EU legislation, guidance, judgments and German federal statutes. Statutes and the relation family `national` join the inventory when the first statute is admitted, not when the software begins to support them. Enabling another identification format for an existing class is not the addition of a new class of law. Schema maintainers must update the versioned ontology inventory and review compatibility before enabling new vocabulary; unknown unit classes fail closed. Inspect `changes_since` on the direct predecessor for the inventories, actual delta, review hashes and member bindings.
 
 ## Public order
 

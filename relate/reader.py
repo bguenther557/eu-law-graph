@@ -450,6 +450,9 @@ class Reader:
         try:
             return self._one('LegalUnit', ref), {}
         except KeyError:
+            below = self._below_unit(ref)
+            if below:
+                return below
             old = self.mapping_history(ref)
         entry = old['disposition']
         if 'targets' not in entry:
@@ -460,12 +463,54 @@ class Reader:
             return None, info
         return self._one('LegalUnit', entry['targets'][0]), info
 
+    @staticmethod
+    def _delta():
+        if __package__:
+            from . import delta
+        else:
+            import delta
+        return delta
+
+    def _place(self, unit, name):
+        """Citation with sentence or number. The title stays where two sections share a number."""
+        title = re.search(r' \[[^\[\]]+\]$', unit['locator'])
+        return self._delta().cite(unit['doc'], unit['local'] + ('-' + name if name else '')) + (title[0] if title else '')
+
+    def _limits(self, refs):
+        """Never show a suspended wording without its limit, neither alone nor as the end of a relation."""
+        refs = sorted({x for x in refs if x and self._delta().federal(x.split('/')[0])})
+        rows = self._rows('MATCH (u:LegalUnit) WHERE u.uid IN $refs RETURN u.uid AS ref, u.details AS details', refs=refs) if refs else []
+        return {r['ref']: note for r in rows if (note := _json(r['details'])['applicability'])}
+
+    def _below_unit(self, ref):
+        """Sentence, number or letter of a German statute: the stored unit and the address inside it."""
+        doc, _, local = ref.partition('/') if isinstance(ref, str) else ('', '', '')
+        d = self._delta()
+        if not d.federal(doc):
+            return None
+        head = local
+        while '-' in head:
+            head = head.rsplit('-', 1)[0]
+            rows = self._rows('MATCH (n:LegalUnit {uid:$uid}) RETURN properties(n) AS p LIMIT 2', uid=doc + '/' + head)
+            if rows:
+                unit = rows[0]['p']
+                span = d.segments(unit['text'], _json(unit['details'])['segments']).get(local[len(head) + 1:])
+                if span:
+                    return unit, dict(requested_ref=ref, unit_ref=unit['uid'], char_start=span[0], char_end=span[1],
+                                      passage=unit['text'][slice(*span)], passage_locator=self._place(unit, local[len(head) + 1:]))
+        near = [r['ref'] for r in self._rows('MATCH (n:LegalUnit) WHERE n.doc=$doc AND n.type<>$head RETURN n.ref AS ref',
+                                             doc=doc, head='heading')
+                if re.match(re.escape(local) + r'(?![0-9a-z])', r['ref'].partition('/')[2])]
+        raise KeyError(f'No LegalUnit for {ref!r}' + ('; units below this address: ' + ', '.join(sorted(near)) if near else ''))
+
     def resolve_unit(self, ref):
         """Resolve an active unit or report an explicit split/archival disposition."""
         unit, info = self._active_unit(ref)
         if unit is None:
             return dict(logical_sha256=self._logical, resolved=False, **info)
         result = dict(unit, logical_sha256=self._logical, **info)
+        if self._delta().federal(unit['doc']):
+            result['applicability'] = self._limits([unit['uid']]).get(unit['uid'])
         if unit['uid'] == 'celex:32022L2555@oj:eng/article-Art19-Para1':
             with self._replay() as replay:
                 result['first_admission'] = replay.first_reading()
@@ -535,7 +580,10 @@ class Reader:
             'MATCH (u:LegalUnit) WHERE u.uid IN $refs RETURN u.uid AS ref, '
             'u.locator AS locator, u.celex AS celex, u.ecli AS ecli',
             refs=sorted(refs))} if refs else {}
+        limits = self._limits(refs)
         for a in page['items']:
+            if limits:
+                a['applicability'] = {k: limits[a[k]] for k in ('src', 'dst') if a[k] in limits}
             inbound = a['dst'] == ref
             peer = a['src'] if inbound else a['dst']
             if judicial:
@@ -588,6 +636,17 @@ class Reader:
                           reviews=self._support('ReviewDecision', uid))
         if judicial:
             self._judgment_support(result, event)
+        d = self._delta()
+        limits = self._limits([assertion['src'], assertion['dst']])
+        if limits:
+            result['applicability'] = {k: limits[assertion[k]] for k in ('src', 'dst') if assertion[k] in limits}
+        for anchor in result['anchors']:
+            where = anchor.get('details')
+            doc = where.get('canonical_ref', '').split('/')[0] if isinstance(where, dict) else ''
+            if d.federal(doc):  # name the sentence, number or letter that carries the quotation
+                unit = self._one('LegalUnit', where['canonical_ref'])
+                name = d.pinpoint(unit['text'], _json(unit['details'])['segments'], where['char_start'], where['char_end'])
+                anchor['pinpoint'] = self._place(unit, name)
         return result
 
     def _judgment_support(self, result, event):

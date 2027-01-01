@@ -422,7 +422,8 @@ def _apply(G, rows, op, predecessor):
     files, children = _file_registry(G), defaultdict(set)
     for event in old + r.history(G):
         for proof in event['request']['sources']:
-            _bind(files, proof.get('celex') or proof['ecli'], proof)
+            # an issuer PDF and a statute have neither number; _file_registry holds them under their expression
+            _bind(files, proof.get('celex') or proof.get('ecli') or 'expr:' + proof['prior']['uid'].split('/')[0], proof)
     for child, kind, parent, _ in G.edges:
         if kind == 'PART_OF':
             children[parent].add(child)
