@@ -2,11 +2,11 @@
 
 *Our edge? Every edge has a reason.*
 
-EU Law Graph connects provisions of EU legislation with guidance and judgments. Each confirmed relationship comes with a rationale and references to its supporting passages. Use it to find a passage, inspect the rationale behind a mapping, or challenge it against the official sources. This project is independent of the EU and is not an official AKN4EU XML distribution.
+EU Law Graph connects EU legislation and German federal statutes. It also links provisions to guidance and judgments. Each confirmed relationship comes with a rationale and references to its supporting passages. Use it to find a passage, inspect the rationale behind a mapping, or challenge it against the official sources. This project is independent of the EU and is not an official AKN4EU XML distribution.
 
 ## Scope
 
-The graph covers EU information security, artificial intelligence and data protection. It includes cross-sector rules and their interpretation. Sector-specific coverage is limited to **telecommunications, managed services (MSPs), data centre services, managed security services (MSSPs) and finance**.
+The graph covers EU and German federal law on information security, artificial intelligence and data protection. It includes cross-sector rules and their interpretation. Sector-specific coverage is limited to **telecommunications, managed services (MSPs), data centre services, managed security services (MSSPs) and finance**.
 
 The deciding question is who the rule directly governs and in what capacity. A rule for another sector does not qualify just because an IT supplier serves that sector. Common product-security and digital identity rules can apply across industries. A rule addressed only to providers of a different regulated service is assessed separately. Amendments and implementing measures follow their operative scope.
 
@@ -14,7 +14,7 @@ This is a research boundary, not a conclusion about legal applicability. Origina
 
 ### Legislation covered
 
-The following acts are in [v1.2.1](https://github.com/bguenther557/eu-law-graph/releases/tag/v1.2.1). Each act appears once, even if the graph contains more than one version or mapping. A citation alone does not count as coverage.
+The following acts are in [v2.0.0 — The Eagle Release](https://github.com/bguenther557/eu-law-graph/releases/tag/v2.0.0). Each act appears once, even if the graph contains more than one version or mapping. A citation alone does not count as coverage.
 
 **Data protection**
 
@@ -41,6 +41,16 @@ The following acts are in [v1.2.1](https://github.com/bguenther557/eu-law-graph/
 - Commission Delegated Regulation (EU) 2024/1774 — DORA ICT risk management tools and simplified framework
 - Commission Delegated Regulation (EU) 2025/301 — DORA reporting deadlines and content for major ICT-related incidents, and voluntary notifications of significant cyber threats
 - Commission Implementing Regulation (EU) 2025/302 — DORA forms, templates and procedures for incident reporting and cyber threat notifications
+
+**German federal statutes**
+
+- BSI-Gesetz (BSIG) — BSI Act
+- Bundesdatenschutzgesetz (BDSG) — Federal Data Protection Act
+- Telekommunikationsgesetz (TKG) — Telecommunications Act
+
+The graph stores the German wording as of 1 January 2027, with explanations in English. The English names above are for orientation only. The texts come from [Gesetze im Internet](https://www.gesetze-im-internet.de/). The [Federal Law Gazette](https://www.recht.bund.de/) is authoritative. Check the `applicability` note and any later amendments before relying on a provision.
+
+For example, [look up](./relate/READER.md#german-statutes) `gii:bsig_2025@2027-01-01:deu/par-30-abs-2` to compare § 30 Abs. 2 BSIG with Article 21(2) of the NIS 2 Directive. The [German source profile](./relate/PROFILES.md#german-federal-statutes) distinguishes transposition of a directive, implementation of a mandate in a regulation, use of an opening clause and a simple citation. A citation alone does not establish transposition. No link certifies complete or correct implementation.
 
 ### Commission guidance covered
 
